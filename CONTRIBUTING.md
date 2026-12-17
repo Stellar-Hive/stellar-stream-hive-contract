@@ -297,4 +297,50 @@ being checked, so a failing test is readable from the output alone.
 **Typed errors.** Use the generated `try_*` client methods, such as
 `try_create_stream`, when you need to assert on a specific error.
 
-`/* … truncated 2114 chars — edit only what you need near the top … */`
+**Ledger-dependent behaviour (#461).** Tests that depend on the current
+ledger sequence must not use wall-clock time or rely on whatever sequence
+number the test environment happens to start at. Set an explicit ledger
+checkpoint before the assertions that need it:
+
+```rust
+env.ledger().set(LedgerInfo {
+    sequence_number: 1_000,
+    timestamp: 0,          // ignored by contract logic, but set it explicitly
+    ..env.ledger().get()
+});
+```
+
+Advance ledger deterministically inside the test using further
+`env.ledger().set(...)` calls. Never read `std::time` or seed test inputs
+from it. This keeps every test reproducible regardless of when it runs.
+
+**Deployment-script fixture tests (#462).** Tests for `scripts/deploy.sh`
+(or any wrapper around it) must run without network access. Stub every
+Stellar CLI invocation so no real RPC call is made, isolate all file writes
+to a temporary directory, and do not touch `deployments/testnet.json` or
+any other committed deployment record. A recommended approach:
+
+1. Copy the script under test to `$TMPDIR` and replace the `stellar`
+   binary on `PATH` with a lightweight stub that records its arguments and
+   returns canned output.
+2. Point any file-output paths at a temp directory created with `mktemp -d`
+   and cleaned up with a `trap … EXIT`.
+3. Assert on the stub's captured arguments and the files written to the
+   temp directory. Leave the real `deployments/` files untouched.
+
+**Wire-compatibility checklist (#463).** When a PR changes a public
+contract interface, review the following before merging:
+
+- **Method names.** Renaming an `#[contractfn]` or `#[contractimpl]` entry
+  point breaks all deployed callers silently — the host simply returns a
+  "function not found" error. Keep names stable or deploy as a new contract.
+- **Argument order.** Soroban encodes arguments positionally. Swapping two
+  parameters of the same type is not caught by the type-checker but will
+  misdirect funds or misidentify streams at runtime.
+- **Error representation.** `#[contracterror]` variants are encoded as
+  integers on the wire. Never reorder, remove, or renumber existing
+  variants; only append new ones at the end.
+- **Event types.** Soroban events are decoded by off-chain indexers using
+  the topic and data XDR layout. Adding, removing, or reordering fields in
+  an event struct is a breaking change for any indexer that depends on that
+  event.
