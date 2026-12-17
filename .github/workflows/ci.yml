@@ -138,8 +138,30 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.120.0
       - uses: Swatinem/rust-cache@v2
+      - name: Print Rust and Cargo versions
+        run: |
+          RUST_VERSION="$(rustc --version)"
+          CARGO_VERSION="$(cargo --version)"
+          echo "rustc: $RUST_VERSION"
+          echo "cargo: $CARGO_VERSION"
+          {
+            echo "### Native test toolchain"
+            echo
+            echo "| Tool | Version |"
+            echo "|---|---|"
+            echo "| rustc | $RUST_VERSION |"
+            echo "| cargo | $CARGO_VERSION |"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Run workspace test suite
-        run: cargo test --workspace --verbose
+        run: |
+          {
+            echo "### Native test run"
+            echo
+            echo "**Target:** native host"
+            echo
+            echo "**Scope:** all workspace crates (vault, stream, registry)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cargo test --workspace --verbose
 
   coverage:
     name: Test coverage (cargo-llvm-cov, informational)
@@ -174,12 +196,55 @@ jobs:
         with:
           targets: wasm32v1-none
       - uses: Swatinem/rust-cache@v2
+      - name: Print Rust and Cargo versions
+        run: |
+          RUST_VERSION="$(rustc --version)"
+          CARGO_VERSION="$(cargo --version)"
+          echo "rustc: $RUST_VERSION"
+          echo "cargo: $CARGO_VERSION"
+          {
+            echo "### WASM build toolchain"
+            echo
+            echo "| Tool | Version |"
+            echo "|---|---|"
+            echo "| rustc | $RUST_VERSION |"
+            echo "| cargo | $CARGO_VERSION |"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Build every contract to the real deployment artifact
         run: |
-          cargo build --target wasm32v1-none --release \
+          CONTRACTS="stellar-stream-hive-vault stellar-stream-hive-stream stellar-stream-hive-registry"
+          TARGET="wasm32v1-none"
+          {
+            echo "### WASM build"
+            echo
+            echo "**Target:** $TARGET"
+            echo
+            echo "**Contracts:** $CONTRACTS"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cargo build --target "$TARGET" --release \
             -p stellar-stream-hive-vault \
             -p stellar-stream-hive-stream \
             -p stellar-stream-hive-registry
+      - name: Validate WASM artifacts (no credentials required)
+        run: |
+          WASM_DIR="target/wasm32v1-none/release"
+          CONTRACTS="stellar_stream_hive_vault stellar_stream_hive_stream stellar_stream_hive_registry"
+          ALL_OK=true
+          for f in $CONTRACTS; do
+            FILE="$WASM_DIR/$f.wasm"
+            if [ ! -f "$FILE" ]; then
+              echo "::error::Missing artifact: $FILE"
+              ALL_OK=false
+            elif ! head -c 4 "$FILE" | od -An -tx1 | grep -q "00 61 73 6d"; then
+              echo "::error::$FILE does not start with the WASM magic number (\\0asm)"
+              ALL_OK=false
+            else
+              echo "OK: $FILE ($(stat -c%s "$FILE") bytes)"
+            fi
+          done
+          if [ "$ALL_OK" != "true" ]; then
+            exit 1
+          fi
       - name: Report WASM sizes
         run: |
           WASM_DIR="target/wasm32v1-none/release"
