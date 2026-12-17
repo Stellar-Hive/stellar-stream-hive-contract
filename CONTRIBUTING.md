@@ -297,4 +297,78 @@ being checked, so a failing test is readable from the output alone.
 **Typed errors.** Use the generated `try_*` client methods, such as
 `try_create_stream`, when you need to assert on a specific error.
 
-`/* … truncated 2114 chars — edit only what you need near the top … */`
+## Fixture token precision and base units
+
+Soroban tokens store amounts as `i128` fixed-point integers. The number of
+decimal places is set by the token's `decimals` value and is not known to
+the contract — it is a convention between the token and its users. When you
+write a fixture token for tests you choose the precision; here is how to
+choose it correctly.
+
+**Zero-decimal token.** Set `decimals = 0`. One unit in the contract is
+one whole token. Use this when the test is about control flow, not amounts
+— for example checking that a non-recipient caller is rejected. Round
+numbers keep the test readable:
+
+```rust
+let total_amount: i128 = 1_000;   // 1 000 indivisible units
+```
+
+**Seven-decimal token (XLM-like).** Set `decimals = 7`. One whole token
+equals `10_000_000` base units (`1e7`). Use this when the test exercises
+the streaming arithmetic and you want realistic rounding behaviour, for
+example verifying that `streamed_amount` rounds down correctly at a
+checkpoint:
+
+```rust
+let total_amount: i128 = 90_000 * 10_i128.pow(7);   // 90 000 tokens, 7 decimals
+```
+
+**Rule of thumb.** All values passed to and stored by the contracts are in
+base units (the smallest indivisible increment). Never divide by `10^decimals`
+before passing an amount to a contract function. The fixed-point Rust tests
+in `contracts/stream/src/math.rs` work directly in base units — if you pick
+`decimals = 7` for a test, multiply every human-readable token amount by
+`10_000_000` before using it as a function argument or expected value.
+
+## Mock Vault vs real-Vault tests
+
+Tests that involve the vault contract can use two fixture styles, and
+choosing the wrong one leaves gaps.
+
+**Local mock Vault.** The stream-contract tests in
+`contracts/stream/src/tests/` register a lightweight in-process mock in
+place of the real vault WASM. Use this style for ordinary accounting —
+testing that `create_stream` stores the right fields, that `withdraw`
+accrues the correct amount, that cancellation freezes the streamed value,
+and that arithmetic edge cases (zero elapsed, full duration, cliff gating)
+behave correctly. The mock keeps the test fast and isolated: no cross-contract
+invocation overhead, no authorization plumbing for the vault's security
+boundary, and failures point directly at the stream logic.
+
+Example situations that fit a mock Vault:
+
+- Verifying the streaming math at a specific ledger checkpoint.
+- Asserting that `create_stream` rejects `start_ledger >= end_ledger`.
+- Checking that `withdraw` returns the right withdrawable amount after a
+  partial withdrawal.
+
+**Real-Vault test.** Deploy both the stream WASM and the vault WASM in the
+Soroban test environment and wire them together with `initialize`. Use this
+style whenever the correctness of the system depends on the boundary between
+the two contracts — the vault's `release`/`refund` authorization check, the
+token transfer actually moving funds, or any behaviour that only appears when
+both contracts execute in the same ledger. A mock cannot catch a mismatch
+between what the stream contract calls and what the vault contract actually
+accepts.
+
+Example situations that require a real Vault:
+
+- Proving that a non-stream-contract caller cannot trigger `release` or
+  `refund` (the load-bearing security property described in "The vault's
+  security boundary" above).
+- End-to-end `create` → `withdraw` flows that must confirm tokens left the
+  vault and arrived at the recipient's balance.
+- Any change to `authorize_and_pay` or the vault's initialization that
+  could silently break the stream contract's assumptions about the call
+  interface.

@@ -229,6 +229,10 @@ if [ "$DRY_RUN" = 1 ]; then
 fi
 
 DEPLOYED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+COMMIT_REF="$(git rev-parse --short HEAD 2>/dev/null)" || COMMIT_REF=""
+OBSERVED_LEDGER="$(stellar network status --network "$NETWORK" 2>/dev/null \
+  | grep -o '"ingest_latest_ledger":[[:space:]]*[0-9]*' \
+  | grep -o '[0-9]*$')" || OBSERVED_LEDGER=""
 mkdir -p deployments
 
 # Keep the previous ids: funds may still sit in the old contracts.
@@ -238,16 +242,24 @@ if [ -f "deployments/$NETWORK.json" ]; then
   echo "kept the previous deployment record as $BACKUP"
 fi
 
+# Build the optional fields conditionally so older records that lack them
+# remain valid: readers must treat commit_ref and observed_ledger as optional.
+OPTIONAL_FIELDS=""
+if [ -n "$COMMIT_REF" ]; then
+  OPTIONAL_FIELDS="${OPTIONAL_FIELDS}  \"commit_ref\": \"$COMMIT_REF\",
+"
+fi
+
 cat > "deployments/$NETWORK.json" <<EOF
 {
   "network": "$NETWORK",
   "deployed_at": "$DEPLOYED_AT",
-  "admin": "$ADMIN_ADDRESS",
+${OPTIONAL_FIELDS}  "admin": "$ADMIN_ADDRESS",
   "contracts": {
     "vault":    { "id": "$VAULT_ID",    "wasm_sha256": "$VAULT_HASH" },
     "stream":   { "id": "$STREAM_ID",   "wasm_sha256": "$STREAM_HASH" },
     "registry": { "id": "$REGISTRY_ID", "wasm_sha256": "$REGISTRY_HASH" }
-  }
+  }$([ -n "$OBSERVED_LEDGER" ] && printf ',\n  "observed_ledger": %s' "$OBSERVED_LEDGER")
 }
 EOF
 

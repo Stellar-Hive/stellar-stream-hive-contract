@@ -16,12 +16,14 @@ previous file. The prior ids are only kept in git history and in
 {
   "network": "testnet",
   "deployed_at": "2026-10-12T09:30:26Z",
+  "commit_ref": "7bc0e99",
   "admin": "GBLEJOG7B6ONTCL4F3T7F5G5NVYVKLLEMTV2C6XVZ7BF2ML4TUQVVZHI",
   "contracts": {
     "vault":    { "id": "CB67...", "wasm_sha256": "3f66..." },
     "stream":   { "id": "CCYM...", "wasm_sha256": "317e..." },
     "registry": { "id": "CA3M...", "wasm_sha256": "ee85..." }
-  }
+  },
+  "observed_ledger": 5283921
 }
 ```
 
@@ -29,6 +31,7 @@ previous file. The prior ids are only kept in git history and in
 |---|---|
 | `network` | The network name passed to the script (`testnet`, `futurenet`, `local` or `mainnet`). |
 | `deployed_at` | UTC timestamp in ISO 8601 format (`YYYY-MM-DDTHH:MM:SSZ`) recorded when the script ran. |
+| `commit_ref` | _(optional)_ The git commit SHA that was built and deployed. Emitted automatically by `deploy.sh` when `git rev-parse --short HEAD` succeeds. Absent when the working tree is not a git repository or git is not on `PATH`. Use it to trace which source revision is running on-chain. |
 | `admin` | The Stellar account (`G...` address) that was set as admin on all three contracts. It is the address of the deployer identity. |
 | `contracts.vault.id` | The vault contract's address (`C...`). The vault holds the funds. |
 | `contracts.vault.wasm_sha256` | SHA-256 of the optimized vault WASM that was uploaded. Use it to check that the on-chain code matches a local build. |
@@ -36,6 +39,7 @@ previous file. The prior ids are only kept in git history and in
 | `contracts.stream.wasm_sha256` | SHA-256 of the optimized stream WASM. |
 | `contracts.registry.id` | The registry contract's address (`C...`). It is a read-only index. |
 | `contracts.registry.wasm_sha256` | SHA-256 of the optimized registry WASM. |
+| `observed_ledger` | _(optional)_ The ledger sequence number read from the network immediately after the deployment verification checks passed. Sourced from `stellar network status --network <network>` (the `ingest_latest_ledger` field). The unit is a Stellar ledger sequence number — a monotonically increasing unsigned 32-bit integer. Absent in older records; readers must treat it as optional. |
 
 The hashes are computed after `stellar contract optimize` runs, so they match
 the optimized `*.optimized.wasm` artifacts and not the raw release builds.
