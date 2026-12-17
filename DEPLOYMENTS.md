@@ -122,6 +122,87 @@ dependencies match. The repo pins the Rust toolchain in `rust-toolchain.toml`
 and the dependency versions in `Cargo.lock`, and `deploy.sh` hashes the output
 after `stellar contract optimize`, so repeat that step too.
 
+## Deployment time vs. verification time
+
+A deployment record captures two distinct moments that are easy to confuse.
+
+**Deployment time** is when the transaction that uploaded and instantiated the
+contract was included in a ledger. It is fixed forever and recorded in the
+`Deployed at` column of each table (e.g. `2026-10-12T09:30:26Z`).
+
+**Verification time** is when someone ran the read-only checks (admin,
+wiring, WASM hash) to confirm the contract behaves as expected. That check
+can happen days or weeks after the deployment.
+
+Example: the testnet contracts were deployed at ledger sequence ~1 234 500
+(`2026-10-12T09:30:26Z`). A reviewer ran `scripts/verify-deployment.sh`
+on `2026-10-19` at ledger ~1 298 000. Both timestamps are valid; they
+describe different things. When filing an issue or reading a record, note
+which one you are referring to.
+
+## Addresses and source revisions
+
+Every row in a deployment table corresponds to a specific build of the
+source. To find the exact source that produced a deployment:
+
+1. Look at the `Deployed at` timestamp for the record.
+2. Find the git tag or commit that was current at that time. The release
+   workflow tags each deployment build as `v<version>` (e.g. `v1.0.0`);
+   check the repo's tags or the matching entry in `CHANGELOG.md`.
+3. If a tag exists, `git checkout v<version>` gives you the exact source.
+   The `Cargo.lock` and `rust-toolchain.toml` at that commit pin the
+   dependencies and toolchain, so rebuilding from that ref will reproduce
+   the same WASM hashes.
+
+If you cannot identify the source revision for a record (for example, an
+older deployment predates the tagging convention), label it
+**`ref: unknown`** in any notes or issue comments rather than guessing.
+Open an issue to backfill the mapping if the deployment is still active.
+
+## Handoff checklist for API and frontend maintainers
+
+When a new deployment lands on a network that the API or frontend consumes,
+the downstream maintainer needs the following values. All of them are
+readable from this file and from `deployments/<network>.json`.
+
+| Value | Where to find it | How to verify |
+|---|---|---|
+| Vault contract ID | `deployments/<network>.json` → `vault.id` | `stellar contract invoke … -- get_admin` returns the expected admin |
+| Stream contract ID | `deployments/<network>.json` → `stream.id` | `stellar contract invoke … -- is_paused` returns `false` on a live deployment |
+| Registry contract ID | `deployments/<network>.json` → `registry.id` | `stellar contract invoke … -- get_admin` returns the expected admin |
+| Network passphrase / name | `testnet` or `mainnet`; passphrases are Stellar's well-known values | Confirmed by the network any `stellar contract invoke` call targets |
+| Admin public key | `deployments/<network>.json` → `admin` | Returned by `get_admin` on the vault and registry |
+
+The API repo uses `STREAM_CONTRACT_ID`. The frontend repo uses
+`NEXT_PUBLIC_VAULT_CONTRACT_ID`, `NEXT_PUBLIC_STREAM_CONTRACT_ID`, and
+`NEXT_PUBLIC_REGISTRY_CONTRACT_ID`. Both sets of values are printed by
+`scripts/deploy.sh` at the end of a successful run.
+
+Verify contract IDs against the chain with `scripts/verify-deployment.sh`
+before wiring them into environment variables. Do not copy them from an
+unverified source.
+
+## What is safe to share in support requests
+
+When reporting a problem or asking for help, the following values are safe
+to include in a public issue, forum post, or chat message:
+
+- Contract IDs (the `C…` Strkey addresses in the tables above)
+- The network name (`testnet` or `mainnet`)
+- Ledger sequence numbers at which you observed specific behaviour
+- Transaction IDs (the `tx/…` hashes in Stellar Expert links)
+- WASM sha256 hashes
+
+Do **not** share:
+
+- Secret keys or seed phrases for any identity
+- The private key of the deployer or admin identity
+- Any signing credentials, even ones you believe are for a throwaway
+  account — treat all secret material as sensitive
+
+The admin public key (`GBLEJOG7B6…`) is already listed in this file and
+is safe to share; only the corresponding secret key must stay private.
+
 ## How this file gets updated
 
 `scripts/deploy.sh <network> <identity>` builds, optimizes and deploys all
