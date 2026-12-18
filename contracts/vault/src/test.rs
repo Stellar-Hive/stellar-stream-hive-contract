@@ -784,3 +784,121 @@ fn test_set_stream_contract_to_current_address_is_accepted_and_emits_event() {
     );
     assert_eq!(ctx.vault.get_stream_contract(), ctx.stream_contract);
 }
+
+#[test]
+fn test_initialize_with_separate_named_admin_and_stream_addresses() {
+    // Distinct, explicitly named fixtures so that swapping the two
+    // arguments (or the two storage keys) would make the getters disagree.
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let vault_admin = Address::generate(&env);
+    let authorized_stream_contract = Address::generate(&env);
+    assert_ne!(vault_admin, authorized_stream_contract);
+
+    let vault_id = env.register(VaultContract, ());
+    let vault = VaultContractClient::new(&env, &vault_id);
+    vault.initialize(&vault_admin, &authorized_stream_contract);
+
+    let stored_admin = vault.get_admin();
+    let stored_stream_contract = vault.get_stream_contract();
+
+    assert_eq!(stored_admin, vault_admin);
+    assert_eq!(stored_stream_contract, authorized_stream_contract);
+    // Guard against a mix-up: each getter must not return the other address.
+    assert_ne!(stored_admin, authorized_stream_contract);
+    assert_ne!(stored_stream_contract, vault_admin);
+}
+
+#[test]
+fn test_second_vault_instance_has_separate_configuration() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin_a = Address::generate(&env);
+    let stream_contract_a = Address::generate(&env);
+    let admin_b = Address::generate(&env);
+    let stream_contract_b = Address::generate(&env);
+    assert_ne!(stream_contract_a, stream_contract_b);
+
+    let vault_a_id = env.register(VaultContract, ());
+    let vault_b_id = env.register(VaultContract, ());
+    assert_ne!(vault_a_id, vault_b_id);
+    let vault_a = VaultContractClient::new(&env, &vault_a_id);
+    let vault_b = VaultContractClient::new(&env, &vault_b_id);
+
+    // Initializing the first vault must not configure the second one.
+    vault_a.initialize(&admin_a, &stream_contract_a);
+    assert_eq!(vault_b.try_get_admin(), Err(Ok(VaultError::NotInitialized)));
+    assert_eq!(
+        vault_b.try_get_stream_contract(),
+        Err(Ok(VaultError::NotInitialized))
+    );
+
+    vault_b.initialize(&admin_b, &stream_contract_b);
+
+    assert_eq!(vault_a.get_admin(), admin_a);
+    assert_eq!(vault_a.get_stream_contract(), stream_contract_a);
+    assert_eq!(vault_b.get_admin(), admin_b);
+    assert_eq!(vault_b.get_stream_contract(), stream_contract_b);
+    assert_ne!(vault_a.get_stream_contract(), vault_b.get_stream_contract());
+
+    // Repointing one vault leaves the other vault's configuration untouched.
+    let new_stream_contract_a = Address::generate(&env);
+    vault_a.set_stream_contract(&admin_a, &new_stream_contract_a);
+    assert_eq!(vault_a.get_stream_contract(), new_stream_contract_a);
+    assert_eq!(vault_b.get_stream_contract(), stream_contract_b);
+
+    // The admin of one vault has no authority over the other vault.
+    let result = vault_b.try_set_stream_contract(&admin_a, &new_stream_contract_a);
+    assert_eq!(result, Err(Ok(VaultError::Unauthorized)));
+    assert_eq!(vault_b.get_stream_contract(), stream_contract_b);
+}
+
+#[test]
+fn test_same_stream_id_is_independent_across_vault_instances() {
+    // Two isolated fixtures: each `setup()` builds its own environment,
+    // vault, token and addresses, so nothing is shared between them.
+    let ctx_a = setup();
+    let ctx_b = setup();
+
+    let shared_stream_id: u64 = 42;
+    let amount_a: i128 = 300;
+    let amount_b: i128 = 125;
+
+    let depositor_a = Address::generate(&ctx_a.env);
+    ctx_a.token_sac.mint(&depositor_a, &INITIAL_MINT);
+    ctx_a.vault.deposit(
+        &depositor_a,
+        &ctx_a.token_address,
+        &amount_a,
+        &shared_stream_id,
+    );
+
+    // Depositing into vault A must not create a record in vault B.
+    assert_eq!(ctx_b.vault.balance_of_stream(&shared_stream_id), 0);
+    assert_eq!(ctx_b.vault.total_locked(&ctx_b.token_address), 0);
+
+    let depositor_b = Address::generate(&ctx_b.env);
+    ctx_b.token_sac.mint(&depositor_b, &INITIAL_MINT);
+    ctx_b.vault.deposit(
+        &depositor_b,
+        &ctx_b.token_address,
+        &amount_b,
+        &shared_stream_id,
+    );
+
+    // Instance-scoped stream balances.
+    assert_eq!(ctx_a.vault.balance_of_stream(&shared_stream_id), amount_a);
+    assert_eq!(ctx_b.vault.balance_of_stream(&shared_stream_id), amount_b);
+
+    // Per-token asset totals.
+    assert_eq!(ctx_a.vault.total_locked(&ctx_a.token_address), amount_a);
+    assert_eq!(ctx_b.vault.total_locked(&ctx_b.token_address), amount_b);
+
+    // Tokens actually held by each vault match its own records.
+    assert_eq!(ctx_a.token.balance(&ctx_a.vault.address), amount_a);
+    assert_eq!(ctx_b.token.balance(&ctx_b.vault.address), amount_b);
+    assert_eq!(ctx_a.token.balance(&depositor_a), INITIAL_MINT - amount_a);
+    assert_eq!(ctx_b.token.balance(&depositor_b), INITIAL_MINT - amount_b);
+}

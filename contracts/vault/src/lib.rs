@@ -11,6 +11,40 @@
 //! single `stream_contract` address configured at `initialize` /
 //! `set_stream_contract`. Anyone else calling these functions is rejected
 //! with [`VaultError::Unauthorized`] before any token movement happens.
+//!
+//! ## Read methods: configuration versus records
+//!
+//! The public read methods fall into two groups, and they behave
+//! differently when the data they look up is missing.
+//!
+//! Configuration reads need `initialize` to have run. They read
+//! contract-wide values from instance storage, and they return an error
+//! when the value is not set:
+//!
+//! | Method                | Reads                     | Before `initialize`               |
+//! |-----------------------|---------------------------|-----------------------------------|
+//! | `get_admin`           | `DataKey::Admin`          | `Err(VaultError::NotInitialized)` |
+//! | `get_stream_contract` | `DataKey::StreamContract` | `Err(VaultError::NotInitialized)` |
+//!
+//! Record reads do not need `initialize`, and they never return an error.
+//! They read per-stream or per-token values from persistent storage, and
+//! they return `0` when no record exists:
+//!
+//! | Method              | Reads                         | When no record exists |
+//! |---------------------|-------------------------------|-----------------------|
+//! | `balance_of_stream` | `DataKey::StreamBalance(id)`  | returns `0`           |
+//! | `total_locked`      | `DataKey::TotalLocked(token)` | returns `0`           |
+//!
+//! A record read cannot tell a stream id or token that was never funded
+//! apart from one whose balance was fully released or refunded: both return
+//! `0`. The same `0` is also returned on an uninitialized vault.
+//!
+//! `deposit` does not check that the vault is initialized either, so records
+//! can exist on a vault that has no admin or stream contract configured.
+//!
+//! All of these values live in this contract's own storage. Two separately
+//! deployed vaults keep separate configuration and separate records, even
+//! for the same stream id or token.
 #![no_std]
 
 mod error;
@@ -171,11 +205,21 @@ impl VaultContract {
     }
 
     /// Locked balance currently attributed to `stream_id`.
+    ///
+    /// This is a record read. It does not need `initialize` to have run and
+    /// never returns an error. It returns `0` when `stream_id` has no balance
+    /// record, which is the same value returned once a stream's balance has
+    /// been fully released or refunded.
     pub fn balance_of_stream(env: Env, stream_id: u64) -> i128 {
         storage::get_stream_balance(&env, stream_id)
     }
 
     /// Total amount of `token` locked in the vault across all streams.
+    ///
+    /// This is a record read. It does not need `initialize` to have run and
+    /// never returns an error. It returns `0` when `token` has never been
+    /// deposited into this vault, which is the same value returned once all
+    /// of that token has been released or refunded.
     pub fn total_locked(env: Env, token: Address) -> i128 {
         storage::get_total_locked(&env, &token)
     }
@@ -205,6 +249,8 @@ impl VaultContract {
 
     /// Read-only accessor for the currently configured stream contract.
     ///
+    /// This is a configuration read. It needs `initialize` to have run.
+    ///
     /// # Errors
     ///
     /// - `VaultError::NotInitialized`: `initialize` has not run.
@@ -213,6 +259,8 @@ impl VaultContract {
     }
 
     /// Read-only accessor for the admin address.
+    ///
+    /// This is a configuration read. It needs `initialize` to have run.
     ///
     /// # Errors
     ///
