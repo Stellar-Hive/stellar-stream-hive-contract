@@ -161,6 +161,11 @@ stellar contract invoke --id $REGISTRY_ID --source <any identity> --network $NET
   get_streams_page --offset 0 --limit 20
 ```
 
+An empty registry returns `[]` or `0`, while a missing individual record is a
+contract error. See
+[registry.md](registry.md#empty-results-for-cli-consumers) for how to tell
+them apart.
+
 For the full function list and return types, see
 [docs/stream.md](stream.md#function-reference),
 [docs/vault.md](vault.md#function-reference) and

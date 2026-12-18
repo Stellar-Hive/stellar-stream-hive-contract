@@ -93,6 +93,141 @@ large registry prefer the paged accessors above.
 
 Read-only accessor for a single stream's registry-side summary.
 
+## Worked examples
+
+These examples follow the implementation in `contracts/registry/src/lib.rs`.
+Values marked *illustrative* are placeholders, not values read from a live
+network. Counter values are derived from the rules in the function reference,
+not captured from a run.
+
+### Identifying one observation
+
+An *observation* is one read of registry state. Two observations can only be
+compared if you know where each came from, so record these four values with
+every read:
+
+| Field | Meaning | Example |
+|---|---|---|
+| Network | The network the registry is deployed on | `testnet` |
+| Registry ID | The registry contract address (`C...`), from [DEPLOYMENTS.md](../DEPLOYMENTS.md) | `CA3MEGSTTI576GDVRFXZ2YJGGO3LAKOPNPGZ34F46FEDDHDCOWYQTNMG` (testnet) |
+| Record ID | The `stream_id` of the record read (`StreamRecord.stream_id`) | `42` |
+| Observation ledger | The ledger the read was served at. The registry does not store this, so the client must record it | `1234567` (illustrative) |
+
+So the fixed example observation is: testnet, registry
+`CA3MEGSTTI576GDVRFXZ2YJGGO3LAKOPNPGZ34F46FEDDHDCOWYQTNMG`, record `42`,
+observed at ledger `1234567`.
+
+```bash
+export NETWORK=testnet
+export REGISTRY_ID=CA3MEGSTTI576GDVRFXZ2YJGGO3LAKOPNPGZ34F46FEDDHDCOWYQTNMG
+
+stellar contract invoke --id $REGISTRY_ID --source <any identity> --network $NETWORK -- \
+  get_stream_record --stream_id 42
+```
+
+Record IDs are only unique within one registry. The same record ID on a
+different instance is a different record: a testnet registry and a registry
+on another network, or a second deployment on the same network with its own
+Registry ID, can both hold a stream with ID `42` and disagree. Compare
+observations only when the network and Registry ID match.
+
+### Incremental stats: one registration and one update
+
+Start from a fresh registry after `initialize`. Then register stream `1` for
+`1000` and apply one successful update that reports `400` withdrawn while the
+stream stays `Active`:
+
+```bash
+stellar contract invoke --id $REGISTRY_ID --source <any identity> --network $NETWORK -- \
+  register_stream --stream_id 1 --sender $SENDER --recipient $RECIPIENT \
+  --token $TOKEN --amount 1000
+
+stellar contract invoke --id $REGISTRY_ID --source <any identity> --network $NETWORK -- \
+  update_stream --stream_id 1 --withdrawn 400 --status Active
+```
+
+| Step | `total_streams` | `active_streams` | `total_streamed` | `total_withdrawn` |
+|---|---|---|---|---|
+| After `initialize` | 0 | 0 | 0 | 0 |
+| After `register_stream(1, ..., 1000)` | 1 | 1 | 1000 | 0 |
+| After `update_stream(1, 400, Active)` | 1 | 1 | 1000 | 400 |
+
+How the update produces the last row, from the rules in `update_stream`:
+
+- `withdrawn_delta = 400 - 0 = 400`, since the record's previous `withdrawn`
+  was `0`. `total_withdrawn` grows by `400`.
+- `was_active` and `will_be_active` are both `true`, so `active_streams` is
+  unchanged at `1`.
+- `update_stream` does not touch `total_streams` or `total_streamed`.
+
+The record after the update is `stream_id 1, amount 1000, withdrawn 400,
+status Active`. The events are `("register", 1)` with payload `1000`, then
+`("update", 1)` with payload `400`.
+
+A later update that reports a lower `withdrawn` (for example `250`) replaces
+the record's `withdrawn` with `250`, but `total_withdrawn` stays at `400`.
+Only positive deltas are added to the total.
+
+### Empty results for CLI consumers
+
+An empty registry gives three different kinds of answer, and a CLI consumer
+should handle each one differently:
+
+1. **Empty list (`[]`)**: the query succeeded and matched nothing. This is
+   not an error.
+2. **Zero count or zero stats**: the registry is initialized but nothing has
+   been registered.
+3. **Contract error**: a specific record does not exist. The call fails
+   rather than returning an empty value.
+
+Representative results on an initialized, empty registry, and one with three
+registered streams:
+
+```bash
+# Empty registry, after initialize
+stellar contract invoke --id $REGISTRY_ID --source <any identity> --network $NETWORK -- stream_count
+# 0
+
+stellar contract invoke --id $REGISTRY_ID --source <any identity> --network $NETWORK -- get_stats
+# {total_streams: 0, active_streams: 0, total_streamed: 0, total_withdrawn: 0}
+
+stellar contract invoke --id $REGISTRY_ID --source <any identity> --network $NETWORK -- \
+  get_streams_page --offset 0 --limit 20
+# []
+
+stellar contract invoke --id $REGISTRY_ID --source <any identity> --network $NETWORK -- get_active_streams
+# []
+
+# Registry with three registered streams: a page past the end
+stellar contract invoke --id $REGISTRY_ID --source <any identity> --network $NETWORK -- \
+  get_streams_page --offset 100 --limit 20
+# []
+
+# Missing individual record, on any registry
+stellar contract invoke --id $REGISTRY_ID --source <any identity> --network $NETWORK -- \
+  get_stream_record --stream_id 7
+# contract error: StreamNotFound (code 5)
+```
+
+These are the decoded return values the source produces, not captured CLI
+output, so the exact formatting your CLI prints may differ.
+
+Things a consumer should know:
+
+- **`[]` does not prove the registry is empty.** `get_active_streams` also
+  returns `[]` when streams exist but none is `Active`. Use `stream_count`
+  or `get_stats` to check whether anything has been registered.
+- **`get_stats` does not report whether the registry is initialized.** Before
+  `initialize`, it returns the same all-zero stats as an empty registry. Call
+  `get_admin` first. Before `initialize` it fails with `NotInitialized`
+  (code 2), so a successful `get_admin` means the zeros are real.
+- **An offset past the end is not an error.** `get_streams_page` returns `[]`
+  when `offset` is at or past `stream_count`. A `limit` above `MAX_PAGE_SIZE`
+  (50) is capped at 50, not rejected.
+- **A missing record is an error, not an empty value.** `get_stream_record`
+  fails with `StreamNotFound` (code 5). Treat that error as "no such id",
+  not as a record with empty fields.
+
 ## Events
 
 | Topic | Payload | Emitted when |

@@ -56,6 +56,71 @@ If the recipient withdraws `20,000` at the halfway point, `withdrawn`
 becomes `20,000`, and `withdrawable_amount` at that same instant becomes
 `44,990 - 20,000 = 24,990`.
 
+### Worked example: next claim eligibility for a scheduled stream
+
+The docs sometimes say "claim" for what the contract calls `withdraw`. There
+is no claim function. The amount a recipient can take right now is
+`withdrawable_amount`, and it is `0` until `cliff_ledger`. This example reads
+eligibility for stream `1`, created with:
+
+- `total_amount` `100,000`, `start_ledger` `1,000`, `cliff_ledger` `4,000`,
+  `end_ledger` `11,000`, `cancellable` `true`.
+- A duration of `10,000` ledgers, so the stream accrues `10` units per ledger.
+- No withdrawals yet, so `withdrawn` is `0`.
+
+The **first eligible checkpoint** is the first ledger `L >= cliff_ledger`
+where `withdrawable_amount` is greater than `0`. Here that is `4,000`, the
+cliff itself, because the stream has already accrued `30,000` by then.
+
+The read sequence, before the cliff and then at the checkpoint:
+
+| Step | Read | Ledger | Result | Meaning |
+|---|---|---|---|---|
+| 1 | Latest ledger from your RPC endpoint (`getLatestLedger`) | `3999` | sequence `3999` | Not a contract call. The contracts do not expose the current ledger |
+| 2 | `get_stream --stream_id 1` | `3999` | schedule fields, `status: Active` | `start_ledger` has passed and `end_ledger` has not |
+| 3 | `withdrawable_amount --stream_id 1` | `3999` | `0` | Before the cliff, so forced to `0` |
+| 4 | `streamed_amount --stream_id 1` | `3999` | `29990` | `100,000 × 2,999 / 10,000`. Accrued, but not claimable yet |
+| 5 | Latest ledger from your RPC endpoint | `4000` | sequence `4000` | First eligible checkpoint |
+| 6 | `get_stream --stream_id 1` | `4000` | same schedule, `status: Active` | The schedule does not change |
+| 7 | `withdrawable_amount --stream_id 1` | `4000` | `30000` | `streamed 30,000 − withdrawn 0` |
+| 8 | `streamed_amount --stream_id 1` | `4000` | `30000` | `100,000 × 3,000 / 10,000` |
+
+The commands for steps 2–4 and 6–8:
+
+```bash
+export NETWORK=testnet
+export STREAM_ID=<stream contract id>   # C... (see DEPLOYMENTS.md)
+
+# Step 2 / 6: schedule (abbreviated return value)
+stellar contract invoke --id $STREAM_ID --source <any identity> --network $NETWORK -- \
+  get_stream --stream_id 1
+# { total_amount: 100000, withdrawn: 0, start_ledger: 1000,
+#   cliff_ledger: 4000, end_ledger: 11000, status: Active, ... }
+
+# Step 3 / 7: claimable amount
+stellar contract invoke --id $STREAM_ID --source <any identity> --network $NETWORK -- \
+  withdrawable_amount --stream_id 1
+
+# Step 4 / 8: accrued amount
+stellar contract invoke --id $STREAM_ID --source <any identity> --network $NETWORK -- \
+  streamed_amount --stream_id 1
+```
+
+How to read these results:
+
+- **Record the ledger with every read.** Read-only calls are evaluated
+  against the latest ledger at simulation time. The step 7 and step 8 values
+  are valid for ledger `4000`. If the latest ledger has moved on, they are
+  not the values at the checkpoint.
+- **`streamed_amount` is not a claimable amount before the cliff.** At
+  ledger `3999`, `streamed_amount` is `29990`, but `withdrawable_amount` is
+  `0`. Use `withdrawable_amount` for eligibility.
+- **Eligibility is the same as "withdrawable is above zero".** Once the
+  checkpoint is reached, `withdrawable_amount` is the value that
+  `withdraw --amount` accepts. `withdraw_max --stream_id 1` pulls that same
+  amount (`30000` at ledger `4000`). That is a write, and it is not part of
+  this read sequence.
+
 ### Cancellation freezing
 
 If the sender cancels at ledger `260,000`, the contract:
