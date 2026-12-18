@@ -122,6 +122,50 @@ dependencies match. The repo pins the Rust toolchain in `rust-toolchain.toml`
 and the dependency versions in `Cargo.lock`, and `deploy.sh` hashes the output
 after `stellar contract optimize`, so repeat that step too.
 
+### Find the ledger for a deployment
+
+This file and `deployments/<network>.json` record contract ids, WASM hashes,
+the admin and a `deployed_at` timestamp. They do not record the ledger
+sequence or the transaction hashes of the deploy and initialize calls.
+`deploy.sh` writes the timestamp from the machine that ran it. To find the
+ledger that a deployment transaction landed in, go to the chain:
+
+1. **Find the transaction.** List the transactions submitted by the deployer
+   account, oldest first. Use the `admin` address from the table above. For
+   testnet:
+
+   ```bash
+   curl -s "https://horizon-testnet.stellar.org/accounts/$ADMIN/transactions?order=asc&limit=50" \
+     | jq -r '._embedded.records[] | [.created_at, .ledger, .hash] | @tsv'
+   ```
+
+   Each line shows the close time, the ledger sequence and the transaction
+   hash. The deploy and initialize calls are near the deployment time in
+   `deployments/<network>.json`. If the account has more than 50 transactions,
+   follow `._links.next` to get the rest. For mainnet, use
+   `https://horizon.stellar.org`.
+
+2. **Read the ledger for a known hash.** Pass the transaction hash to the
+   transactions endpoint. The `ledger` field is the sequence number, and
+   `created_at` is the time the ledger closed:
+
+   ```bash
+   curl -s "https://horizon-testnet.stellar.org/transactions/d22931b46cc4db0edfa23b8ff06c90b85eec748f3b3e5f521cc2aee223852ec8" \
+     | jq -r '[.ledger, .created_at] | @tsv'
+   ```
+
+   The hash in this example is the smoke-test stream transaction listed above,
+   so you can run it to check the commands before you use them on another
+   hash.
+
+3. **Cross-check in an explorer (optional).** The transaction page on
+   [stellar.expert](https://stellar.expert/explorer/testnet) shows the same
+   ledger number, so you can confirm the Horizon result.
+
+Use the ledger sequence, not `deployed_at`, to say which transaction created a
+contract. The script's timestamp and the ledger close time are separate
+records and may not match exactly.
+
 ## How this file gets updated
 
 `scripts/deploy.sh <network> <identity>` builds, optimizes and deploys all

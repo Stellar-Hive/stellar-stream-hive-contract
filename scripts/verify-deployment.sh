@@ -86,7 +86,13 @@ check() {
     [ "$JSON" -eq 1 ] || echo "ok: $what"
   else
     status="failed"
-    echo "MISMATCH: $what is '$actual', expected '$expected'" >&2
+    # Name both the observed and the expected value. An empty observed value
+    # usually means the call failed, so say that instead of showing ''.
+    if [ -z "$actual" ]; then
+      echo "MISMATCH: $what returned no value, expected '$expected'" >&2
+    else
+      echo "MISMATCH: $what is '$actual', expected '$expected'" >&2
+    fi
     FAILURES=$((FAILURES + 1))
   fi
   CHECKS="$(jq -c --arg name "$what" --arg status "$status" \

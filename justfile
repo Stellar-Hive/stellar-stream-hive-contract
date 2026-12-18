@@ -10,6 +10,10 @@ test:
 test-one NAME:
     cargo test --workspace {{NAME}}
 
+# Runs the shell tests under scripts/tests against stubbed CLIs (no network).
+test-scripts:
+    scripts/tests/verify-deployment_test.sh
+
 # Formats the code.
 fmt:
     cargo fmt --all
