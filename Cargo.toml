@@ -4,6 +4,7 @@ members = [
     "contracts/vault",
     "contracts/stream",
     "contracts/registry",
+    "deployments/tests",
 ]
 
 [workspace.package]

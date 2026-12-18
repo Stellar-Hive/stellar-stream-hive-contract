@@ -98,6 +98,29 @@ scripts/deploy.sh testnet deployer
 
 Deployed contract addresses are tracked in [DEPLOYMENTS.md](DEPLOYMENTS.md).
 
+## Inspect a live contract without a signer
+
+All read-only contract functions work without a funded identity.  Pass any
+string as `--source` — the CLI uses it only for fee simulation on write calls;
+for query-only invocations it never touches the network's ledger.
+
+The commands below use the recorded testnet addresses from
+[DEPLOYMENTS.md](DEPLOYMENTS.md).
+
+```bash
+# Check whether the stream contract is currently paused.
+# Expected output: false
+stellar contract invoke \
+  --id CCYM2PIMNHOJKWRV677QQNFUMNU2JKEHXTQKK6D3D7JF2UTEB5JNINYY \
+  --source anyone \
+  --network testnet \
+  -- is_paused
+```
+
+You can substitute any of the other read functions from the table above
+(`get_admin`, `get_vault`, `stream_count`, `get_stats`, etc.) without
+creating or funding an account.
+
 ## How streaming works
 
 ```text

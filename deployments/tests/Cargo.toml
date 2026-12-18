@@ -1,0 +1,13 @@
+[package]
+name = "stellar-stream-hive-deployment-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[test]]
+name = "deployment_record"
+path = "deployment_record.rs"
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

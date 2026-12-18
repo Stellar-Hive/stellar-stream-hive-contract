@@ -40,6 +40,31 @@ previous file. The prior ids are only kept in git history and in
 The hashes are computed after `stellar contract optimize` runs, so they match
 the optimized `*.optimized.wasm` artifacts and not the raw release builds.
 
+## Identifier types in the record
+
+Three different kinds of identifier appear in a deployment record, and they must
+not be confused with one another:
+
+| Identifier | Where it appears | Format | Starts with |
+|---|---|---|---|
+| **Contract address** | `contracts.*.id` | 56-character Stellar base32 string | `C` |
+| **Account address** | `admin` | 56-character Stellar base32 string | `G` |
+| **WASM hash** | `contracts.*.wasm_sha256` | 64-character lowercase hexadecimal | (hex digit) |
+
+A **contract address** (`C…`) identifies the deployed on-chain contract and is
+what you pass to `--id` in `stellar contract invoke`. It is derived from the
+deploy transaction but is not the transaction hash itself.
+
+A **transaction hash** is a separate 64-character lowercase hex string that
+identifies the ledger transaction in which the contract was deployed. It does
+not appear in the JSON record (it is recorded only in `DEPLOYMENTS.md` as an
+explorer link for the smoke-test transaction).
+
+A **WASM hash** (`wasm_sha256`) is the SHA-256 of the *optimized* binary and
+lets you confirm that the on-chain code matches a local build. It has the same
+character set and length as a transaction hash but refers to code content, not
+a ledger transaction.
+
 ## Related
 
 - [`DEPLOYMENTS.md`](../DEPLOYMENTS.md) is the human-readable record of each
