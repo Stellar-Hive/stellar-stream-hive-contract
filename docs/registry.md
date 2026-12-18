@@ -100,6 +100,77 @@ Read-only accessor for a single stream's registry-side summary.
 | `("register", stream_id)` | `amount` | `register_stream` succeeds |
 | `("update", stream_id)` | `withdrawn` | `update_stream` succeeds |
 
+### Example: post-update record versus its event
+
+Fixture sequence for an event consumer:
+
+1. `register_stream(7, sender, recipient, token, 1_000)` emits
+   `("register", 7)` with data `1_000`.
+2. `update_stream(7, 400, Active)` emits `("update", 7)` with data `400`.
+3. `get_stream_record(7)` returns `stream_id = 7`, `amount = 1_000`,
+   `withdrawn = 400`, `status = Active`.
+
+| Key in the post-update record | Present in the `Update` event? | Where it comes from |
+|---|---|---|
+| `stream_id` = 7 | Yes, as topic 1 | `("update", 7)` |
+| `withdrawn` = 400 | Yes, as data | single-value data |
+| `amount` = 1_000 | **No** | `Register` event, or the record |
+| `sender`, `recipient`, `token` | No | the record only (`get_stream_record`) |
+| `status` = Active | No | the record |
+
+A consumer should check that `record.stream_id` equals the topic and
+`record.withdrawn` equals the data. It should not expect `amount` in the
+`Update` event.
+
+### Paging registrations with nonconsecutive IDs
+
+`get_streams_page(offset, limit)` takes an **offset into the registration
+sequence**, not a stream ID. The two differ whenever stream IDs are not
+consecutive, which is the normal case: `register_stream` takes the
+`stream_id` from the caller, so the registry does not assign IDs and they
+need not be contiguous.
+
+Fixed registration sequence (in call order): `42, 7, 19, 3, 88`. Pages of
+`limit = 2`:
+
+| Call | Returns | Notes |
+|---|---|---|
+| `get_streams_page(0, 2)` | `[42, 7]` | indices 0 and 1 |
+| `get_streams_page(2, 2)` | `[19, 3]` | offset 2 is index 2, which holds ID 19; ID 2 is never returned |
+| `get_streams_page(4, 2)` | `[88]` | last page, shorter than `limit` |
+| `get_streams_page(5, 2)` | `[]` | offset equal to `stream_count()`, so empty |
+
+To walk the whole registry, start at `offset = 0`, add the number of
+returned ids to `offset`, and stop at an empty page or when `offset >=
+stream_count()`. Do not use the last returned stream ID as the next offset.
+`limit` is capped at `MAX_PAGE_SIZE` (50), so asking for more returns at
+most 50.
+
+### Stored status versus the stream's effective status
+
+The registry stores a status per stream. That status is whatever the last
+`register_stream` or `update_stream` call reported. It is not recomputed
+from ledgers. The stream contract's `get_status` is different: it is
+recomputed at read time, so it can change without any write.
+
+Example, for a stream with `start_ledger = 100` and `end_ledger = 200`:
+
+1. At ledger 150, `register_stream` records the stream as `Active`. Reading
+   `get_stream_record` at this point shows `status = Active`, and
+   `get_stats().active_streams` counts it.
+2. At ledger 250, the stream contract's `get_status` returns `Completed`,
+   because `end_ledger` has passed. No transaction was needed for that.
+3. Read again at ledger 250, the registry still returns `status = Active`
+   and still counts the stream in `active_streams`. `get_active_streams`
+   still lists it.
+4. Only after someone calls `update_stream(id, withdrawn, Completed)` do
+   `active_streams` and the stored status change.
+
+So a stored `Active` record is an observation from the last write. It is
+not a claim about the stream's status at the current ledger. When a
+dashboard needs the live status, read it from the stream contract. Use the
+registry's aggregates as a read model that can lag.
+
 ## Security notes: why write access here is intentionally open
 
 Unlike the vault's `release`/`refund`, `register_stream` and
