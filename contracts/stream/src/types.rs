@@ -61,7 +61,7 @@ pub struct Stream {
 mod tests {
     use super::*;
     use crate::math::compute_status;
-    use soroban_sdk::Env;
+    use soroban_sdk::{testutils::Address as _, Env};
 
     fn stream_with_status(env: &Env, status: StreamStatus) -> Stream {
         Stream {

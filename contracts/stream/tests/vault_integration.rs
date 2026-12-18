@@ -163,3 +163,216 @@ fn test_vault_rejects_payouts_from_anyone_but_the_stream_contract() {
     assert_eq!(w.token.balance(&w.vault_id_addr), AMOUNT);
     assert_eq!(w.vault.balance_of_stream(&id), AMOUNT);
 }
+
+// -------------------------------------------------------------------------
+// Issue #380 — Compare MockVault behavior with the real Vault for normal refunds
+// -------------------------------------------------------------------------
+
+/// A minimal stand-in vault, mirroring the mock in `src/test.rs`, so we can
+/// run the same cancellation scenario through it here without a dependency on
+/// the test-only module.
+mod mock_vault_int {
+    use soroban_sdk::{contract, contractimpl, contracttype, token, Address, Env};
+
+    #[contracttype]
+    enum Key {
+        Balance(u64),
+    }
+
+    #[contract]
+    pub struct MockVaultInt;
+
+    #[contractimpl]
+    impl MockVaultInt {
+        pub fn deposit(env: Env, from: Address, token: Address, amount: i128, stream_id: u64) {
+            from.require_auth();
+            token::Client::new(&env, &token).transfer(
+                &from,
+                &env.current_contract_address(),
+                &amount,
+            );
+            let key = Key::Balance(stream_id);
+            let bal: i128 = env.storage().persistent().get(&key).unwrap_or(0);
+            env.storage().persistent().set(&key, &(bal + amount));
+        }
+
+        fn pay(
+            env: &Env,
+            caller: &Address,
+            to: &Address,
+            token: &Address,
+            amount: i128,
+            stream_id: u64,
+        ) {
+            caller.require_auth();
+            let key = Key::Balance(stream_id);
+            let bal: i128 = env.storage().persistent().get(&key).unwrap_or(0);
+            env.storage().persistent().set(&key, &(bal - amount));
+            token::Client::new(env, token).transfer(&env.current_contract_address(), to, &amount);
+        }
+
+        pub fn release(
+            env: Env,
+            caller: Address,
+            to: Address,
+            token: Address,
+            amount: i128,
+            stream_id: u64,
+        ) {
+            Self::pay(&env, &caller, &to, &token, amount, stream_id);
+        }
+
+        pub fn refund(
+            env: Env,
+            caller: Address,
+            to: Address,
+            token: Address,
+            amount: i128,
+            stream_id: u64,
+        ) {
+            Self::pay(&env, &caller, &to, &token, amount, stream_id);
+        }
+
+        pub fn balance_of_stream(env: Env, stream_id: u64) -> i128 {
+            env.storage()
+                .persistent()
+                .get(&Key::Balance(stream_id))
+                .unwrap_or(0)
+        }
+    }
+}
+
+use mock_vault_int::MockVaultIntClient;
+
+/// Verifies that the MockVault and the real Vault produce identical observable
+/// outcomes for a standard mid-stream cancellation (normal refund path):
+///
+/// - The sender's token balance increases by exactly the unstreamed remainder.
+/// - The vault's per-stream locked balance drops to zero (or the streamed
+///   amount, if the recipient has not yet withdrawn).
+/// - The vault contract's total token balance matches the per-stream balance.
+/// - Both outcomes agree with each other.
+#[test]
+fn test_mock_vault_and_real_vault_refund_results_agree() {
+    // ── Real-vault scenario ──────────────────────────────────────────────────
+    let real = setup();
+    let initial_sender_balance = real.token.balance(&real.sender);
+
+    real.env.ledger().set_sequence_number(0);
+    let real_id = real.stream.create_stream(
+        &real.sender,
+        &real.recipient,
+        &real.token_address,
+        &AMOUNT,
+        &START,
+        &END,
+        &START,
+        &true,
+    );
+
+    set_ledger(&real, START + (END - START) / 2);
+    real.stream.cancel_stream(&real.sender, &real_id);
+
+    // At the midpoint exactly half has streamed; the sender gets the other half.
+    let expected_refund = AMOUNT - AMOUNT / 2; // == AMOUNT / 2 for even division
+    let real_sender_balance = real.token.balance(&real.sender);
+    let real_vault_stream_balance = real.vault.balance_of_stream(&real_id);
+    let real_vault_token_balance = real.token.balance(&real.vault_id_addr);
+
+    assert_eq!(
+        real_sender_balance,
+        initial_sender_balance - AMOUNT + expected_refund,
+        "real vault: sender must receive the unstreamed remainder"
+    );
+    // The streamed-but-not-withdrawn amount (AMOUNT/2) remains locked for the recipient.
+    assert_eq!(
+        real_vault_stream_balance,
+        AMOUNT / 2,
+        "real vault: per-stream balance must equal the frozen streamed amount"
+    );
+    assert_eq!(
+        real_vault_token_balance,
+        AMOUNT / 2,
+        "real vault: total token balance must match the per-stream balance"
+    );
+
+    // ── Mock-vault scenario ──────────────────────────────────────────────────
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_sequence_number(0);
+
+    let admin = soroban_sdk::Address::generate(&env);
+    let sender = soroban_sdk::Address::generate(&env);
+    let recipient = soroban_sdk::Address::generate(&env);
+    let token_admin = soroban_sdk::Address::generate(&env);
+
+    let sac = env.register_stellar_asset_contract_v2(token_admin);
+    let mock_token_address = sac.address();
+    token::StellarAssetClient::new(&env, &mock_token_address).mint(&sender, &FUNDING);
+    let mock_token = token::Client::new(&env, &mock_token_address);
+
+    let mock_stream_addr = env.register(stellar_stream_hive_stream::StreamContract, ());
+    let mock_stream = stellar_stream_hive_stream::StreamContractClient::new(&env, &mock_stream_addr);
+    let mock_vault_addr = env.register(mock_vault_int::MockVaultInt, ());
+    let mock_vault_client = MockVaultIntClient::new(&env, &mock_vault_addr);
+
+    mock_stream.initialize(&admin, &mock_vault_addr);
+
+    let mock_initial_sender_balance = mock_token.balance(&sender);
+
+    env.ledger().set_sequence_number(0);
+    let mock_id = mock_stream.create_stream(
+        &sender,
+        &recipient,
+        &mock_token_address,
+        &AMOUNT,
+        &START,
+        &END,
+        &START,
+        &true,
+    );
+
+    env.ledger().set_sequence_number(START + (END - START) / 2);
+    mock_stream.cancel_stream(&sender, &mock_id);
+
+    let mock_sender_balance = mock_token.balance(&sender);
+    let mock_vault_stream_balance = mock_vault_client.balance_of_stream(&mock_id);
+    let mock_vault_token_balance = mock_token.balance(&mock_vault_addr);
+
+    assert_eq!(
+        mock_sender_balance,
+        mock_initial_sender_balance - AMOUNT + expected_refund,
+        "mock vault: sender must receive the unstreamed remainder"
+    );
+    assert_eq!(
+        mock_vault_stream_balance,
+        AMOUNT / 2,
+        "mock vault: per-stream balance must equal the frozen streamed amount"
+    );
+    assert_eq!(
+        mock_vault_token_balance,
+        AMOUNT / 2,
+        "mock vault: total token balance must match the per-stream balance"
+    );
+
+    // ── Parity assertion ─────────────────────────────────────────────────────
+    // The delta from the initial sender balance must be identical.
+    let real_delta = real_sender_balance - (initial_sender_balance - AMOUNT);
+    let mock_delta = mock_sender_balance - (mock_initial_sender_balance - AMOUNT);
+    assert_eq!(
+        real_delta, mock_delta,
+        "real and mock vaults must produce the same sender refund delta"
+    );
+
+    // Per-stream vault balances must agree (both hold the frozen streamed amount).
+    assert_eq!(
+        real_vault_stream_balance, mock_vault_stream_balance,
+        "real and mock vaults must hold the same per-stream balance after cancel"
+    );
+
+    // Total vault token balances must agree.
+    assert_eq!(
+        real_vault_token_balance, mock_vault_token_balance,
+        "real and mock vaults must have the same total token balance after cancel"
+    );
+}

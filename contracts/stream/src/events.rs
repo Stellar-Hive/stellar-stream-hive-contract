@@ -10,6 +10,8 @@ use soroban_sdk::{contractevent, Address};
 /// `test::create_stream_emits_exactly_one_event`.
 #[contractevent(data_format = "vec", topics = ["create", "stream_id"])]
 pub struct Create {
+    /// Used as the second topic to allow indexed lookup by stream id.
+    pub stream_id: u64,
     pub sender: Address,
     pub recipient: Address,
     pub token: Address,

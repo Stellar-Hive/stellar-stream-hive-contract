@@ -212,6 +212,9 @@ impl StreamContract {
     }
 
     /// Convenience: withdraws the entire currently-withdrawable balance.
+    /// Returns the amount withdrawn, which is `0` when nothing is currently
+    /// withdrawable (e.g. before the cliff, or the stream is already fully
+    /// drained).
     ///
     /// Note: authorization is checked once, inside the delegated call to
     /// `withdraw` -- calling `require_auth()` a second time here
@@ -223,9 +226,12 @@ impl StreamContract {
     ///
     /// - `StreamError::StreamNotFound`: no stream exists with `stream_id`.
     /// - `StreamError::Unauthorized`: `recipient` is not the stream's recipient.
-    /// - `StreamError::ExceedsWithdrawable`: nothing is withdrawable yet (e.g. before the cliff).
     /// - `StreamError::MathOverflow`: the accrual or the `withdrawn` update overflows.
-    pub fn withdraw_max(env: Env, recipient: Address, stream_id: u64) -> Result<(), StreamError> {
+    pub fn withdraw_max(
+        env: Env,
+        recipient: Address,
+        stream_id: u64,
+    ) -> Result<i128, StreamError> {
         let stream = storage::get_stream(&env, stream_id).ok_or(StreamError::StreamNotFound)?;
         if stream.recipient != recipient {
             return Err(StreamError::Unauthorized);
@@ -234,10 +240,11 @@ impl StreamContract {
         let now = env.ledger().sequence();
         let amount = math::withdrawable_amount(&stream, now)?;
         if amount <= 0 {
-            return Err(StreamError::ExceedsWithdrawable);
+            return Ok(0);
         }
 
-        Self::withdraw(env, recipient, stream_id, amount)
+        Self::withdraw(env, recipient, stream_id, amount)?;
+        Ok(amount)
     }
 
     /// Cancels a cancellable stream. The recipient keeps what has already
@@ -248,9 +255,9 @@ impl StreamContract {
     /// - `StreamError::StreamNotFound`: no stream exists with `stream_id`.
     /// - `StreamError::Unauthorized`: `sender` is not the stream's sender.
     /// - `StreamError::NotCancellable`: the stream was created with `cancellable = false`.
-    /// - `StreamError::AlreadyCancelled`: the stream is already cancelled.
+    /// - `StreamError::AlreadyFinalized`: the stream is already cancelled or completed.
     /// - `StreamError::MathOverflow`: the accrual or refund arithmetic overflows.
-    pub fn cancel(env: Env, sender: Address, stream_id: u64) -> Result<(), StreamError> {
+    pub fn cancel_stream(env: Env, sender: Address, stream_id: u64) -> Result<(), StreamError> {
         sender.require_auth();
 
         let mut stream = storage::get_stream(&env, stream_id).ok_or(StreamError::StreamNotFound)?;
@@ -260,15 +267,17 @@ impl StreamContract {
         if !stream.cancellable {
             return Err(StreamError::NotCancellable);
         }
-        if stream.status == StreamStatus::Cancelled {
-            return Err(StreamError::AlreadyCancelled);
-        }
 
         let now = env.ledger().sequence();
-        let streamed = math::streamed_amount(&stream, now)?;
-        let refund = stream
+        // Reject if the stream is already cancelled or has already completed.
+        if stream.status == StreamStatus::Cancelled || now >= stream.end_ledger {
+            return Err(StreamError::AlreadyFinalized);
+        }
+
+        let streamed_now = math::streamed_amount(&stream, now)?;
+        let remainder = stream
             .total_amount
-            .checked_sub(streamed)
+            .checked_sub(streamed_now)
             .ok_or(StreamError::MathOverflow)?;
 
         stream.status = StreamStatus::Cancelled;
@@ -276,14 +285,14 @@ impl StreamContract {
         storage::set_stream(&env, &stream);
 
         let vault = storage::get_vault(&env).ok_or(StreamError::NotInitialized)?;
-        if refund > 0 {
+        if remainder > 0 {
             vault_client::refund(
                 &env,
                 &vault,
                 &env.current_contract_address(),
                 &sender,
                 &stream.token,
-                refund,
+                remainder,
                 stream_id,
             );
         }
@@ -291,25 +300,107 @@ impl StreamContract {
         events::Cancel {
             stream_id,
             sender,
-            refund,
+            streamed_now,
+            remainder,
         }
         .publish(&env);
         Ok(())
     }
 
-    /// Returns the stream with `stream_id`, if it exists.
-    pub fn get_stream(env: Env, stream_id: u64) -> Option<Stream> {
-        storage::get_stream(&env, stream_id)
+    /// Returns the stream with `stream_id`.
+    ///
+    /// # Errors
+    ///
+    /// - `StreamError::StreamNotFound`: no stream exists with `stream_id`.
+    pub fn get_stream(env: Env, stream_id: u64) -> Result<Stream, StreamError> {
+        storage::get_stream(&env, stream_id).ok_or(StreamError::StreamNotFound)
+    }
+
+    /// Returns the live status of `stream_id` at the current ledger sequence.
+    ///
+    /// # Errors
+    ///
+    /// - `StreamError::StreamNotFound`: no stream exists with `stream_id`.
+    pub fn get_status(env: Env, stream_id: u64) -> Result<StreamStatus, StreamError> {
+        let stream = storage::get_stream(&env, stream_id).ok_or(StreamError::StreamNotFound)?;
+        let now = env.ledger().sequence();
+        Ok(math::compute_status(&stream, now))
+    }
+
+    /// Returns the configured vault address.
+    ///
+    /// # Errors
+    ///
+    /// - `StreamError::NotInitialized`: `initialize` has not run.
+    pub fn get_vault(env: Env) -> Result<Address, StreamError> {
+        storage::get_vault(&env).ok_or(StreamError::NotInitialized)
+    }
+
+    /// Returns the admin address.
+    ///
+    /// # Errors
+    ///
+    /// - `StreamError::NotInitialized`: `initialize` has not run.
+    pub fn get_admin(env: Env) -> Result<Address, StreamError> {
+        storage::get_admin(&env).ok_or(StreamError::NotInitialized)
     }
 
     /// Number of streams created by `sender`.
-    pub fn sender_stream_count(env: Env, sender: Address) -> u32 {
+    pub fn count_streams_by_sender(env: Env, sender: Address) -> u32 {
         storage::get_sender_streams(&env, &sender).len()
     }
 
     /// Number of streams received by `recipient`.
-    pub fn recipient_stream_count(env: Env, recipient: Address) -> u32 {
+    pub fn count_streams_by_recipient(env: Env, recipient: Address) -> u32 {
         storage::get_recipient_streams(&env, &recipient).len()
+    }
+
+    /// All streams created by `sender`, hydrated and in creation order.
+    pub fn get_streams_by_sender(env: Env, sender: Address) -> Vec<Stream> {
+        let ids = storage::get_sender_streams(&env, &sender);
+        Self::hydrate(&env, &ids)
+    }
+
+    /// All streams received by `recipient`, hydrated and in creation order.
+    pub fn get_streams_by_recipient(env: Env, recipient: Address) -> Vec<Stream> {
+        let ids = storage::get_recipient_streams(&env, &recipient);
+        Self::hydrate(&env, &ids)
+    }
+
+    /// A page of streams created by `sender`, starting at `offset`,
+    /// hydrated and in creation order. `limit` is clamped to `MAX_PAGE_SIZE`;
+    /// a zero limit returns an empty vec.
+    pub fn get_streams_by_sender_page(
+        env: Env,
+        sender: Address,
+        offset: u32,
+        limit: u32,
+    ) -> Vec<Stream> {
+        let effective_limit = limit.min(MAX_PAGE_SIZE);
+        if effective_limit == 0 {
+            return Vec::new(&env);
+        }
+        let ids = storage::get_sender_streams(&env, &sender);
+        let page_ids = paginate(&ids, offset, effective_limit);
+        Self::hydrate(&env, &page_ids)
+    }
+
+    /// A page of streams received by `recipient`, starting at `offset`,
+    /// hydrated and in creation order. `limit` is clamped to `MAX_PAGE_SIZE`;
+    /// a zero limit returns an empty vec.
+    pub fn get_streams_by_recipient_page(
+        env: Env,
+        recipient: Address,
+        offset: u32,
+        limit: u32,
+    ) -> Vec<Stream> {
+        let effective_limit = limit.min(MAX_PAGE_SIZE);
+        if effective_limit == 0 {
+            return Vec::new(&env);
+        }
+        let ids = storage::get_recipient_streams(&env, &recipient);
+        let page_ids = paginate(&ids, offset, effective_limit);
+        Self::hydrate(&env, &page_ids)
     }
 
     /// A page of stream ids created by `sender`, starting at `offset`.
@@ -340,9 +431,12 @@ impl StreamContract {
         recipient: Address,
         offset: u32,
         limit: u32,
-    ) -> Vec<Stream> {
-        let ids = storage::get_recipient_streams(&env, &recipient);
-        Self::hydrate(&env, &Self::slice(&env, &ids, offset, limit))
+    ) -> Result<Vec<u64>, StreamError> {
+        if limit == 0 || limit > MAX_PAGE_SIZE {
+            return Err(StreamError::InvalidPageSize);
+        }
+        let all = storage::get_recipient_streams(&env, &recipient);
+        Ok(paginate(&all, offset, limit))
     }
 
     /// Admin only. Blocks `create_stream` until `unpause` is called.
@@ -395,8 +489,26 @@ impl StreamContract {
             previous_admin: admin,
             new_admin,
         }
-        let all = storage::get_recipient_streams(&env, &recipient);
-        Ok(paginate(&all, offset, limit))
+        .publish(&env);
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Internal helpers
+    // -------------------------------------------------------------------------
+
+    /// Loads the full `Stream` record for every id in `ids`, in order.
+    /// Missing ids (should never happen in a well-formed state) are silently
+    /// skipped so a single corrupted entry doesn't break the whole list.
+    fn hydrate(env: &Env, ids: &Vec<u64>) -> Vec<Stream> {
+        let mut out = Vec::new(env);
+        for i in 0..ids.len() {
+            let id = ids.get_unchecked(i);
+            if let Some(stream) = storage::get_stream(env, id) {
+                out.push_back(stream);
+            }
+        }
+        out
     }
 }
 

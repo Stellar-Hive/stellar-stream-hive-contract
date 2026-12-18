@@ -40,4 +40,6 @@ pub enum StreamError {
     /// and cancellations are never blocked by a pause, so funds already in
     /// streams can always be reached.
     Paused = 13,
+    /// A page-query `limit` argument was zero or greater than `MAX_PAGE_SIZE`.
+    InvalidPageSize = 14,
 }
