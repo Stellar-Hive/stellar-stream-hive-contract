@@ -146,6 +146,210 @@ without migrating) the vault. Requires `admin.require_auth()` and that
 
 Read-only accessors.
 
+## Reading Vault balances
+
+The two balance getters, `balance_of_stream` and `total_locked`, report
+what the vault *holds*. They say nothing about what a recipient may take
+out. The sections below show how the numbers move, how to use them before
+a smoke test, why they cannot quote a withdrawal, and what to include when
+the numbers look wrong.
+
+Every amount here is in the token's base units. The vault keeps these
+invariants:
+
+```text
+balance_of_stream(id) = total_amount - withdrawn - refunded
+total_locked(token)   = sum of balance_of_stream(id) over every stream funded in token
+```
+
+`withdrawn` is the sum of every `release` for the stream, and `refunded`
+is the sum of every `refund` for it.
+
+### Example: releases from two streams at the same time
+
+This example uses toy amounts. Both streams pay in the same token, `TKA`.
+A second token, `TKB`, is a control: no stream uses it, so its total stays
+at 0 the whole time.
+
+| Stream | Total amount | `start_ledger` | `end_ledger` | Cliff | Cancellable |
+|---|---|---|---|---|---|
+| 1 | 1,000 | 100 | 200 | none | no |
+| 2 | 600 | 150 | 250 | none | yes |
+
+Both streams are created before ledger 100. `create_stream` deposits the
+full `total_amount` straight away, so the vault holds all of it before
+either stream starts to accrue.
+
+Streamed amounts use `streamed = total_amount * elapsed / total_duration`
+(see [the streaming formula](./stream.md#the-streaming-formula)).
+
+| Checkpoint | Ledger | What happens | Vault out | `balance_of_stream(1)` | `balance_of_stream(2)` | `total_locked(TKA)` | `total_locked(TKB)` |
+|---|---|---|---|---|---|---|---|
+| A | 100 | Both streams funded. Nothing has accrued yet. | 0 | 1,000 | 600 | 1,600 | 0 |
+| B | 150 | Recipient 1 withdraws the maximum: `1,000 * 50 / 100 = 500`. Stream 2 starts now and has accrued 0. | release 500 (stream 1) | 500 | 600 | 1,100 | 0 |
+| C | 200 | Stream 1 has fully accrued, but nobody withdraws from it. Stream 2 has accrued `600 * 50 / 100 = 300`, and recipient 2 withdraws 120 of that. | release 120 (stream 2) | 500 | 480 | 980 | 0 |
+| D | 225 | Sender 2 cancels. Stream 2 has accrued `600 * 75 / 100 = 450`, so the refund is `600 - 450 = 150`. | refund 150 (stream 2) | 500 | 330 | 830 | 0 |
+| E | 260 | Recipient 1 withdraws the last 500. Recipient 2 withdraws the frozen remainder, `450 - 120 = 330`. | release 500 (stream 1), release 330 (stream 2) | 0 | 0 | 0 | 0 |
+
+At each checkpoint you can check the invariants by hand:
+
+- Stream 1 at C: `1,000 - 500 - 0 = 500`.
+- Stream 2 at D: `600 - 120 - 150 = 330`.
+- `TKA` at D: `500 + 330 = 830`. That also equals the funded total less
+  every amount out so far: `1,600 - 500 - 120 - 150 = 830`.
+
+Look at stream 1 at checkpoint C. Its balance is 500 and the recipient
+can withdraw 500. The numbers match only because the stream has fully
+accrued. At checkpoint B the balance was also 500, but the recipient
+could withdraw 0. A balance alone is not a withdrawal quote; the next
+sections explain why.
+
+### Before a testnet smoke test: check the Vault totals
+
+A smoke test moves real testnet tokens through the vault. Read the vault
+first, and you get a baseline. Compare it with the readings after the
+test to see whether every deposit, release and refund changed the totals
+by exactly the expected amount. Without a baseline, you cannot tell your
+smoke stream's funds apart from funds that other streams already hold.
+
+Every step below is read-only. `--source` can be any identity, even one
+with no funds. Do not create, withdraw or cancel anything until the
+checklist is done.
+
+1. **Name the deployed instance.** Take the vault and stream contract ids
+   for the network from [`DEPLOYMENTS.md`](../DEPLOYMENTS.md) (or
+   `deployments/<network>.json`), and set `VAULT_ID`, `STREAM_ID` and
+   `NETWORK` as in the [CLI cheat sheet](./cli.md).
+2. **Check that the vault trusts that stream contract.** The result must
+   equal `$STREAM_ID`. If it does not, you are looking at a different
+   instance, or the stream contract was repointed.
+
+   ```bash
+   stellar contract invoke --id $VAULT_ID --source <any identity> --network $NETWORK -- \
+     get_stream_contract
+   ```
+
+3. **Record the vault admin.** It must match the admin listed in
+   `DEPLOYMENTS.md`.
+
+   ```bash
+   stellar contract invoke --id $VAULT_ID --source <any identity> --network $NETWORK -- \
+     get_admin
+   ```
+
+4. **Name the test asset.** Write down the token contract id (`C...`) the
+   smoke stream will use, for example the Stellar Asset Contract for
+   testnet XLM, and set it as `TOKEN`. Note its decimals, so you can turn
+   whole units into base units (1 XLM = 10,000,000 stroops).
+5. **Record the baseline total for that asset.**
+
+   ```bash
+   stellar contract invoke --id $VAULT_ID --source <any identity> --network $NETWORK -- \
+     total_locked --token $TOKEN
+   ```
+
+6. **Record the ledger sequence** at which you took these readings, so
+   you know which state they describe.
+
+After the smoke test, `total_locked` for the test asset should equal the
+baseline plus the deposit, less every release and refund the test made.
+Any other change means another stream touched the same token at the same
+time, or the vault's books are wrong. The second case is a bug: report it
+with the values in
+[What to include in a discrepancy report](#what-to-include-in-a-vault-accounting-discrepancy-report).
+
+### Why a Vault balance does not quote a recipient withdrawal
+
+`balance_of_stream` is the escrow: everything still in the vault for the
+stream, whether it has accrued or not. The amount a recipient can take
+out is a different number, `withdrawable_amount` on the
+[stream contract](./stream.md#withdrawable_amountenv-stream_id---i128):
+
+```text
+escrow    = balance_of_stream(id) = total_amount - withdrawn - refunded
+claimable = withdrawable_amount(id) = streamed - withdrawn   (0 before cliff_ledger)
+```
+
+On an active stream (no refund yet), the gap between the two is the part
+that has not accrued yet:
+
+```text
+escrow - claimable = total_amount - streamed
+```
+
+Worked example, with one active stream in a 7-decimal token:
+
+| Field | Value |
+|---|---|
+| `total_amount` | 1,000,000,000 (100 whole units) |
+| `start_ledger` | 1,000 |
+| `cliff_ledger` | 1,500 |
+| `end_ledger` | 4,000 |
+| `withdrawn` | 123,456,789 |
+| Current ledger | 2,234 |
+
+```text
+elapsed        = 2,234 - 1,000                       = 1,234
+total_duration = 4,000 - 1,000                       = 3,000
+streamed       = 1,000,000,000 * 1,234 / 3,000
+               = 1,234,000,000,000 / 3,000           = 411,333,333   (411,333,333.33 rounded down)
+
+escrow    = 1,000,000,000 - 123,456,789 - 0          = 876,543,211
+claimable = 411,333,333 - 123,456,789                = 287,876,544
+gap       = 876,543,211 - 287,876,544                = 588,666,667
+          = 1,000,000,000 - 411,333,333              = 588,666,667   (not yet accrued)
+```
+
+The vault holds 876,543,211 for this stream, but the recipient can
+withdraw only 287,876,544. A `withdraw` for the escrow amount fails with
+`ExceedsWithdrawable` (`Error(Contract, #9)` from the stream contract).
+Before the cliff the gap is larger still: at ledger 1,400 the escrow is
+the full unwithdrawn balance, but the claimable amount is 0.
+
+So quote a withdrawal from `withdrawable_amount`, read at the ledger where
+the withdrawal will run. Use `balance_of_stream` only to check that the
+vault really holds enough to cover it: on a healthy stream, escrow is
+always greater than or equal to claimable.
+
+### What to include in a Vault accounting discrepancy report
+
+If a vault balance does not match what you expect, report the values
+below. They are all public, so anyone can check them. Do not include
+secret keys, seed phrases or any other private data.
+
+**Identifiers**
+
+- Network (`testnet` or `mainnet`).
+- Vault contract id (`C...`).
+- Stream contract id (`C...`), and the result of `get_stream_contract` on
+  the vault, if the two differ.
+- Token contract id (`C...`) for each affected asset, plus its decimals.
+- Each affected `stream_id`.
+
+**Observation point**
+
+- The ledger sequence at which you read the values. Take every reading at
+  the same ledger, or say which reading came from which ledger.
+- Hashes of any transactions you think caused the discrepancy.
+
+**Getter values**
+
+| Getter | Contract | Why it helps |
+|---|---|---|
+| `balance_of_stream(stream_id)` | vault | The escrow for each affected stream. |
+| `total_locked(token)` | vault | The per-asset total to check against the sum of stream balances. |
+| `get_stream_contract()` / `get_admin()` | vault | Confirms which instance and stream contract you are looking at. |
+| `get_stream(stream_id)` | stream | `total_amount`, `withdrawn`, `token`, `status` and `cancelled_at_ledger`, to rebuild the expected balance. |
+| `streamed_amount(stream_id)` / `withdrawable_amount(stream_id)` | stream | The accrued and claimable amounts at the observation ledger. |
+
+**Expected versus observed**
+
+State the number you expected, show how you got it (for example
+`total_amount - withdrawn - refunded`), and give the number you observed.
+If you can, list the `deposit`, `release` and `refund` events for each
+affected stream (see [Events](#events)), so a reviewer can add them up
+from the stream's creation to the observation ledger.
+
 ## Events
 
 Each event is a typed `#[contractevent]` struct (see `contracts/vault/src/events.rs`),
