@@ -154,9 +154,29 @@ VAULT_WASM="$WASM_DIR/stellar_stream_hive_vault.wasm"
 STREAM_WASM="$WASM_DIR/stellar_stream_hive_stream.wasm"
 REGISTRY_WASM="$WASM_DIR/stellar_stream_hive_registry.wasm"
 
-for f in "$VAULT_WASM" "$STREAM_WASM" "$REGISTRY_WASM"; do
-  [ -f "$f" ] || die "expected build artifact not found: $f"
-done
+# Each argument is "<path>|<package>". Lists every missing file with the
+# package that should have produced it, then stops before anything is
+# deployed, so a partial build or optimize fails here and not mid-deployment.
+require_artifacts() {
+  local stage="$1" entry path package missing=0
+  shift
+  for entry in "$@"; do
+    path="${entry%%|*}"
+    package="${entry##*|}"
+    if [ ! -f "$path" ]; then
+      echo "error: $stage artifact missing: $path (expected from package '$package')" >&2
+      missing=$((missing + 1))
+    fi
+  done
+  if [ "$missing" -gt 0 ]; then
+    die "$missing expected $stage artifact(s) missing. Nothing was deployed; fix the build output above and re-run."
+  fi
+}
+
+require_artifacts "build" \
+  "$VAULT_WASM|stellar-stream-hive-vault" \
+  "$STREAM_WASM|stellar-stream-hive-stream" \
+  "$REGISTRY_WASM|stellar-stream-hive-registry"
 
 echo
 echo "-- Optimizing wasm binaries --"
@@ -167,6 +187,11 @@ stellar contract optimize --wasm "$REGISTRY_WASM"
 VAULT_WASM_OPT="${VAULT_WASM%.wasm}.optimized.wasm"
 STREAM_WASM_OPT="${STREAM_WASM%.wasm}.optimized.wasm"
 REGISTRY_WASM_OPT="${REGISTRY_WASM%.wasm}.optimized.wasm"
+
+require_artifacts "optimized wasm" \
+  "$VAULT_WASM_OPT|stellar-stream-hive-vault" \
+  "$STREAM_WASM_OPT|stellar-stream-hive-stream" \
+  "$REGISTRY_WASM_OPT|stellar-stream-hive-registry"
 
 VAULT_HASH="$(sha256_of "$VAULT_WASM_OPT")"
 STREAM_HASH="$(sha256_of "$STREAM_WASM_OPT")"
