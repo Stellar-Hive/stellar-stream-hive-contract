@@ -282,3 +282,51 @@ fn test_get_streams_page_offset_beyond_count_returns_empty() {
     let page = ctx.registry.get_streams_page(&100, &10);
     assert_eq!(page.len(), 0);
 }
+
+#[test]
+fn test_repeated_record_reads_change_only_on_successful_update() {
+    let ctx = setup();
+    let sender = Address::generate(&ctx.env);
+    let recipient = Address::generate(&ctx.env);
+    let token = Address::generate(&ctx.env);
+    ctx.registry
+        .register_stream(&7, &sender, &recipient, &token, &1000);
+
+    // Fixture: a freshly registered stream.
+    let initial = ctx.registry.get_stream_record(&7);
+    assert_eq!(initial.withdrawn, 0);
+    assert_eq!(initial.amount, 1000);
+    assert_eq!(initial.status, StreamStatus::Active);
+
+    // Repeated reads with no update in between return the same record.
+    assert_eq!(ctx.registry.get_stream_record(&7), initial);
+    assert_eq!(ctx.registry.get_stream_record(&7), initial);
+
+    // A rejected update (negative withdrawn) leaves the record unchanged.
+    let rejected = ctx
+        .registry
+        .try_update_stream(&7, &-1, &StreamStatus::Completed);
+    assert_eq!(rejected, Err(Ok(RegistryError::InvalidAmount)));
+    assert_eq!(ctx.registry.get_stream_record(&7), initial);
+
+    // An update to an unregistered stream fails and does not touch stream 7.
+    let missing = ctx
+        .registry
+        .try_update_stream(&99, &250, &StreamStatus::Active);
+    assert_eq!(missing, Err(Ok(RegistryError::StreamNotFound)));
+    assert_eq!(ctx.registry.get_stream_record(&7), initial);
+
+    // A successful update changes the record, and only the fields it sets.
+    ctx.registry.update_stream(&7, &250, &StreamStatus::Active);
+    let updated = ctx.registry.get_stream_record(&7);
+    assert_eq!(updated.withdrawn, 250);
+    assert_eq!(updated.status, StreamStatus::Active);
+    assert_eq!(updated.amount, initial.amount);
+    assert_eq!(updated.sender, initial.sender);
+    assert_eq!(updated.recipient, initial.recipient);
+    assert_eq!(updated.token, initial.token);
+    assert_ne!(updated, initial);
+
+    // Repeated reads after the update return the updated record.
+    assert_eq!(ctx.registry.get_stream_record(&7), updated);
+}
