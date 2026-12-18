@@ -18,7 +18,7 @@ soroban-sdk = { workspace = true }
 soroban-sdk = { workspace = true, features = ["testutils"] }
 # Real vault, used only by tests/vault_integration.rs so the Stream -> Vault
 # call chain is exercised without a mock.
-stellar-stream-hive-vault = { path = "../vault" }
+stellar-stream-hive-vault = { path = "../vault", features = ["testutils"] }
 
 [features]
 testutils = ["soroban-sdk/testutils"]

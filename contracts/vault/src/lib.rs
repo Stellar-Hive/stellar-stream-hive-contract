@@ -184,6 +184,10 @@ impl VaultContract {
     /// `release` / `refund`. Useful for upgrading the stream contract
     /// without redeploying the vault (and re-migrating custodied funds).
     ///
+    /// Only the binding changes: per-stream balances, per-token
+    /// `total_locked` totals, pinned stream tokens and the tokens actually
+    /// held by the vault are left exactly as they were.
+    ///
     /// # Errors
     ///
     /// - `VaultError::NotInitialized`: `initialize` has not run, so there is no admin to check against.
@@ -301,4 +305,7 @@ impl VaultContract {
 }
 
 pub use error::VaultError as Error;
+/// Test-only helpers for matching and decoding Vault events.
+#[cfg(any(test, feature = "testutils"))]
+pub use events::testutils as event_testutils;
 pub use storage::DataKey as VaultDataKey;

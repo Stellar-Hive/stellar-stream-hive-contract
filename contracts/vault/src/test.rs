@@ -420,7 +420,7 @@ fn test_total_locked_is_tracked_per_token() {
 #[test]
 fn test_deposit_release_and_refund_emit_events() {
     use crate::events;
-    use soroban_sdk::{testutils::Events as _, Event as _};
+    use crate::events::testutils::assert_single_vault_event;
 
     let ctx = setup();
     let depositor = Address::generate(&ctx.env);
@@ -429,16 +429,15 @@ fn test_deposit_release_and_refund_emit_events() {
     ctx.token_sac.mint(&depositor, &1_000);
 
     ctx.vault.deposit(&depositor, &ctx.token_address, &500, &1);
-    let deposit_events = ctx.env.events().all();
-    assert_eq!(
-        deposit_events.filter_by_contract(&ctx.vault.address),
-        [events::Deposit {
+    assert_single_vault_event(
+        &ctx.env,
+        &ctx.vault.address,
+        &events::Deposit {
             stream_id: 1,
             from: depositor.clone(),
             token: ctx.token_address.clone(),
             amount: 500,
-        }
-        .to_xdr(&ctx.env, &ctx.vault.address)],
+        },
     );
 
     ctx.vault.release(
@@ -448,30 +447,28 @@ fn test_deposit_release_and_refund_emit_events() {
         &200,
         &1,
     );
-    let release_events = ctx.env.events().all();
-    assert_eq!(
-        release_events.filter_by_contract(&ctx.vault.address),
-        [events::Release {
+    assert_single_vault_event(
+        &ctx.env,
+        &ctx.vault.address,
+        &events::Release {
             stream_id: 1,
             to: recipient.clone(),
             token: ctx.token_address.clone(),
             amount: 200,
-        }
-        .to_xdr(&ctx.env, &ctx.vault.address)],
+        },
     );
 
     ctx.vault
         .refund(&ctx.stream_contract, &sender, &ctx.token_address, &300, &1);
-    let refund_events = ctx.env.events().all();
-    assert_eq!(
-        refund_events.filter_by_contract(&ctx.vault.address),
-        [events::Refund {
+    assert_single_vault_event(
+        &ctx.env,
+        &ctx.vault.address,
+        &events::Refund {
             stream_id: 1,
             to: sender.clone(),
             token: ctx.token_address.clone(),
             amount: 300,
-        }
-        .to_xdr(&ctx.env, &ctx.vault.address)],
+        },
     );
 }
 
@@ -544,7 +541,7 @@ fn test_release_before_initialize_returns_not_initialized() {
 #[test]
 fn test_set_stream_contract_emits_event_with_new_address() {
     use crate::events;
-    use soroban_sdk::{testutils::Events as _, Event as _};
+    use crate::events::testutils::assert_single_vault_event;
 
     let ctx = setup();
     let new_stream_contract = Address::generate(&ctx.env);
@@ -552,13 +549,12 @@ fn test_set_stream_contract_emits_event_with_new_address() {
     ctx.vault
         .set_stream_contract(&ctx.admin, &new_stream_contract);
 
-    let emitted = ctx.env.events().all();
-    assert_eq!(
-        emitted.filter_by_contract(&ctx.vault.address),
-        [events::SetStreamContract {
+    assert_single_vault_event(
+        &ctx.env,
+        &ctx.vault.address,
+        &events::SetStreamContract {
             new_contract: new_stream_contract.clone(),
-        }
-        .to_xdr(&ctx.env, &ctx.vault.address)],
+        },
     );
     assert_eq!(ctx.vault.get_stream_contract(), new_stream_contract);
 }
@@ -566,7 +562,7 @@ fn test_set_stream_contract_emits_event_with_new_address() {
 #[test]
 fn test_deposits_from_different_senders_for_same_stream_accumulate() {
     use crate::events;
-    use soroban_sdk::{testutils::Events as _, Event as _};
+    use crate::events::testutils::assert_single_vault_event;
 
     let ctx = setup();
     let sender_a = Address::generate(&ctx.env);
@@ -576,29 +572,27 @@ fn test_deposits_from_different_senders_for_same_stream_accumulate() {
     ctx.token_sac.mint(&sender_b, &1_000);
 
     ctx.vault.deposit(&sender_a, &ctx.token_address, &350, &42);
-    let events_a = ctx.env.events().all();
-    assert_eq!(
-        events_a.filter_by_contract(&ctx.vault.address),
-        [events::Deposit {
+    assert_single_vault_event(
+        &ctx.env,
+        &ctx.vault.address,
+        &events::Deposit {
             stream_id: 42,
             from: sender_a.clone(),
             token: ctx.token_address.clone(),
             amount: 350,
-        }
-        .to_xdr(&ctx.env, &ctx.vault.address)],
+        },
     );
 
     ctx.vault.deposit(&sender_b, &ctx.token_address, &250, &42);
-    let events_b = ctx.env.events().all();
-    assert_eq!(
-        events_b.filter_by_contract(&ctx.vault.address),
-        [events::Deposit {
+    assert_single_vault_event(
+        &ctx.env,
+        &ctx.vault.address,
+        &events::Deposit {
             stream_id: 42,
             from: sender_b.clone(),
             token: ctx.token_address.clone(),
             amount: 250,
-        }
-        .to_xdr(&ctx.env, &ctx.vault.address)],
+        },
     );
 
     assert_eq!(ctx.vault.balance_of_stream(&42), 600);
@@ -614,16 +608,15 @@ fn test_deposits_from_different_senders_for_same_stream_accumulate() {
         &400,
         &42,
     );
-    let release_events = ctx.env.events().all();
-    assert_eq!(
-        release_events.filter_by_contract(&ctx.vault.address),
-        [events::Release {
+    assert_single_vault_event(
+        &ctx.env,
+        &ctx.vault.address,
+        &events::Release {
             stream_id: 42,
             to: recipient.clone(),
             token: ctx.token_address.clone(),
             amount: 400,
-        }
-        .to_xdr(&ctx.env, &ctx.vault.address)],
+        },
     );
 
     ctx.vault.refund(
@@ -633,16 +626,15 @@ fn test_deposits_from_different_senders_for_same_stream_accumulate() {
         &200,
         &42,
     );
-    let refund_events = ctx.env.events().all();
-    assert_eq!(
-        refund_events.filter_by_contract(&ctx.vault.address),
-        [events::Refund {
+    assert_single_vault_event(
+        &ctx.env,
+        &ctx.vault.address,
+        &events::Refund {
             stream_id: 42,
             to: sender_a.clone(),
             token: ctx.token_address.clone(),
             amount: 200,
-        }
-        .to_xdr(&ctx.env, &ctx.vault.address)],
+        },
     );
 
     assert_eq!(ctx.vault.balance_of_stream(&42), 0);
@@ -764,7 +756,7 @@ fn test_set_stream_contract_to_current_address_is_accepted_and_emits_event() {
     // already configured succeeds, leaves the stored address unchanged, and
     // still publishes `SetStreamContract` with that same address.
     use crate::events;
-    use soroban_sdk::{testutils::Events as _, Event as _};
+    use crate::events::testutils::assert_single_vault_event;
 
     let ctx = setup();
     assert_eq!(ctx.vault.get_stream_contract(), ctx.stream_contract);
@@ -774,13 +766,144 @@ fn test_set_stream_contract_to_current_address_is_accepted_and_emits_event() {
         .try_set_stream_contract(&ctx.admin, &ctx.stream_contract);
     assert_eq!(result, Ok(Ok(())));
 
-    let emitted = ctx.env.events().all();
-    assert_eq!(
-        emitted.filter_by_contract(&ctx.vault.address),
-        [events::SetStreamContract {
+    assert_single_vault_event(
+        &ctx.env,
+        &ctx.vault.address,
+        &events::SetStreamContract {
             new_contract: ctx.stream_contract.clone(),
-        }
-        .to_xdr(&ctx.env, &ctx.vault.address)],
+        },
     );
     assert_eq!(ctx.vault.get_stream_contract(), ctx.stream_contract);
+}
+
+#[test]
+fn test_set_stream_contract_event_decoder_fixture() {
+    // Fixture for decoding a binding-change event: records the topics and the
+    // single-value payload exactly as `set_stream_contract` serializes them,
+    // then checks the decoded address against the public getter.
+    use crate::events::testutils::{
+        decode_set_stream_contract, event_name, events_named, events_of, SET_STREAM_CONTRACT,
+    };
+    use soroban_sdk::{IntoVal, Symbol, Val, Vec};
+
+    let ctx = setup();
+    let new_stream_contract = Address::generate(&ctx.env);
+
+    ctx.vault
+        .set_stream_contract(&ctx.admin, &new_stream_contract);
+
+    // Exactly one vault event, and it is the binding change.
+    assert_eq!(events_of(&ctx.env, &ctx.vault.address).events().len(), 1);
+    let matching = events_named(&ctx.env, &ctx.vault.address, SET_STREAM_CONTRACT);
+    assert_eq!(matching.len(), 1);
+    let raw = &matching[0];
+    assert_eq!(
+        event_name(&ctx.env, raw),
+        Symbol::new(&ctx.env, SET_STREAM_CONTRACT)
+    );
+
+    let (topics, new_contract) = decode_set_stream_contract(&ctx.env, raw);
+
+    // Topics: only the event name; the address is not a topic.
+    let expected_topics: Vec<Val> =
+        (Symbol::new(&ctx.env, SET_STREAM_CONTRACT),).into_val(&ctx.env);
+    assert_eq!(topics, expected_topics);
+
+    // Payload: a single Address (not a vec / map), equal to the getter.
+    assert_eq!(new_contract, new_stream_contract);
+    assert_eq!(new_contract, ctx.vault.get_stream_contract());
+}
+
+#[test]
+fn test_authorized_rebinding_preserves_recorded_totals() {
+    // Test-only escrow: two streams in one token and one stream in a second
+    // token, with a partial release so balances are not just the deposits.
+    let ctx = setup();
+    let depositor = Address::generate(&ctx.env);
+    let recipient = Address::generate(&ctx.env);
+    ctx.token_sac.mint(&depositor, &INITIAL_MINT);
+
+    let other_admin = Address::generate(&ctx.env);
+    let other_sac = ctx.env.register_stellar_asset_contract_v2(other_admin);
+    let other_token = other_sac.address();
+    let other_token_client = token::Client::new(&ctx.env, &other_token);
+    token::StellarAssetClient::new(&ctx.env, &other_token).mint(&depositor, &INITIAL_MINT);
+
+    let stream_a = 11_u64;
+    let stream_b = 12_u64;
+    let stream_c = 13_u64;
+    ctx.vault
+        .deposit(&depositor, &ctx.token_address, &DEPOSIT_AMOUNT, &stream_a);
+    ctx.vault
+        .deposit(&depositor, &ctx.token_address, &250, &stream_b);
+    ctx.vault.deposit(&depositor, &other_token, &300, &stream_c);
+    ctx.vault.release(
+        &ctx.stream_contract,
+        &recipient,
+        &ctx.token_address,
+        &100,
+        &stream_a,
+    );
+
+    let snapshot = || {
+        (
+            ctx.vault.balance_of_stream(&stream_a),
+            ctx.vault.balance_of_stream(&stream_b),
+            ctx.vault.balance_of_stream(&stream_c),
+            ctx.vault.total_locked(&ctx.token_address),
+            ctx.vault.total_locked(&other_token),
+            ctx.token.balance(&ctx.vault.address),
+            other_token_client.balance(&ctx.vault.address),
+            ctx.token.balance(&depositor),
+            ctx.token.balance(&recipient),
+            other_token_client.balance(&depositor),
+        )
+    };
+
+    let before = snapshot();
+    assert_eq!(
+        before,
+        (
+            DEPOSIT_AMOUNT - 100,
+            250,
+            300,
+            DEPOSIT_AMOUNT - 100 + 250,
+            300,
+            DEPOSIT_AMOUNT - 100 + 250,
+            300,
+            INITIAL_MINT - DEPOSIT_AMOUNT - 250,
+            100,
+            INITIAL_MINT - 300,
+        )
+    );
+
+    // Normal, admin-authorized binding update.
+    let new_stream_contract = Address::generate(&ctx.env);
+    ctx.vault
+        .set_stream_contract(&ctx.admin, &new_stream_contract);
+    assert_eq!(ctx.vault.get_stream_contract(), new_stream_contract);
+    assert_eq!(ctx.vault.get_admin(), ctx.admin);
+
+    // Every balance read is unchanged by the rebinding.
+    assert_eq!(snapshot(), before);
+
+    // The recorded balances are still spendable through the new binding,
+    // and the per-stream token pin survived it.
+    ctx.vault.release(
+        &new_stream_contract,
+        &recipient,
+        &ctx.token_address,
+        &before.0,
+        &stream_a,
+    );
+    assert_eq!(ctx.vault.balance_of_stream(&stream_a), 0);
+    assert_eq!(ctx.vault.total_locked(&ctx.token_address), before.1);
+    let mismatch = ctx.vault.try_release(
+        &new_stream_contract,
+        &recipient,
+        &ctx.token_address,
+        &1,
+        &stream_c,
+    );
+    assert_eq!(mismatch, Err(Ok(VaultError::TokenMismatch)));
 }

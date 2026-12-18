@@ -163,3 +163,37 @@ fn test_vault_rejects_payouts_from_anyone_but_the_stream_contract() {
     assert_eq!(w.token.balance(&w.vault_id_addr), AMOUNT);
     assert_eq!(w.vault.balance_of_stream(&id), AMOUNT);
 }
+
+#[test]
+fn test_withdraw_payout_event_is_attributed_to_the_vault_instance() {
+    use stellar_stream_hive_vault::event_testutils::{
+        decode_transfer, events_named, events_of, RELEASE,
+    };
+
+    let w = setup();
+    set_ledger(&w, 0);
+    let id = create_stream(&w);
+
+    // A second, unrelated vault instance of the same contract code. It must
+    // not be credited with the payout made by the bound vault.
+    let other_vault = w.env.register(VaultContract, ());
+
+    set_ledger(&w, 1_250);
+    w.stream.withdraw(&w.recipient, &id, &100_000);
+
+    // Inspect events straight after the Stream operation: any later client
+    // call would replace the "last invocation" event set.
+    let releases = events_named(&w.env, &w.vault_id_addr, RELEASE);
+    assert_eq!(releases.len(), 1, "bound vault emits exactly one release");
+
+    let payout = decode_transfer(&w.env, &releases[0]);
+    assert_eq!(payout.stream_id, id);
+    assert_eq!(payout.counterparty, w.recipient);
+    assert_eq!(payout.token, w.token_address);
+    assert_eq!(payout.amount, 100_000);
+
+    // The payout is emitted by the vault, not by the stream contract that
+    // triggered it, and not by any other vault instance.
+    assert!(events_named(&w.env, &w.stream_id_addr, RELEASE).is_empty());
+    assert!(events_of(&w.env, &other_vault).events().is_empty());
+}
