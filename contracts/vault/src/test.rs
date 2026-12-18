@@ -784,3 +784,135 @@ fn test_set_stream_contract_to_current_address_is_accepted_and_emits_event() {
     );
     assert_eq!(ctx.vault.get_stream_contract(), ctx.stream_contract);
 }
+
+#[test]
+fn test_sequential_payouts_reach_their_own_intended_payees() {
+    // Two independently funded stream fixtures, each with its own intended
+    // payee. A sequence of payouts across both streams must land only at the
+    // payee named in each call, so the destination balances stay independent.
+    let ctx = setup();
+    let depositor = Address::generate(&ctx.env);
+    let payee_one = Address::generate(&ctx.env);
+    let payee_two = Address::generate(&ctx.env);
+    let stream_one: u64 = 11;
+    let stream_two: u64 = 22;
+    ctx.token_sac.mint(&depositor, &1_000);
+    ctx.vault.deposit(&depositor, &ctx.token_address, &400, &stream_one);
+    ctx.vault.deposit(&depositor, &ctx.token_address, &300, &stream_two);
+
+    ctx.vault.release(
+        &ctx.stream_contract,
+        &payee_one,
+        &ctx.token_address,
+        &100,
+        &stream_one,
+    );
+    assert_eq!(ctx.token.balance(&payee_one), 100);
+    assert_eq!(ctx.token.balance(&payee_two), 0);
+
+    ctx.vault.release(
+        &ctx.stream_contract,
+        &payee_two,
+        &ctx.token_address,
+        &50,
+        &stream_two,
+    );
+    assert_eq!(ctx.token.balance(&payee_one), 100);
+    assert_eq!(ctx.token.balance(&payee_two), 50);
+
+    ctx.vault.release(
+        &ctx.stream_contract,
+        &payee_one,
+        &ctx.token_address,
+        &150,
+        &stream_one,
+    );
+    assert_eq!(ctx.token.balance(&payee_one), 250);
+    assert_eq!(ctx.token.balance(&payee_two), 50);
+
+    // Neither the depositor nor the vault caller received any payout.
+    assert_eq!(ctx.token.balance(&depositor), 300);
+    assert_eq!(ctx.token.balance(&ctx.stream_contract), 0);
+
+    assert_eq!(ctx.vault.balance_of_stream(&stream_one), 150);
+    assert_eq!(ctx.vault.balance_of_stream(&stream_two), 250);
+    assert_eq!(ctx.vault.total_locked(&ctx.token_address), 400);
+    assert_eq!(ctx.token.balance(&ctx.vault.address), 400);
+}
+
+#[test]
+fn test_second_deposit_event_retains_its_own_amount_and_stream_id() {
+    // Two successful deposits of different amounts into the same stream. Each
+    // `Deposit` event must carry only its own amount and the underlying stream
+    // id, never the stream's running balance.
+    use crate::events;
+    use soroban_sdk::{testutils::Events as _, Event as _};
+
+    let ctx = setup();
+    let depositor = Address::generate(&ctx.env);
+    let stream_id: u64 = 77;
+    ctx.token_sac.mint(&depositor, &1_000);
+
+    ctx.vault.deposit(&depositor, &ctx.token_address, &120, &stream_id);
+    let first = ctx.env.events().all();
+    assert_eq!(
+        first.filter_by_contract(&ctx.vault.address),
+        [events::Deposit {
+            stream_id,
+            from: depositor.clone(),
+            token: ctx.token_address.clone(),
+            amount: 120,
+        }
+        .to_xdr(&ctx.env, &ctx.vault.address)],
+    );
+
+    ctx.vault.deposit(&depositor, &ctx.token_address, &280, &stream_id);
+    let second = ctx.env.events().all();
+    assert_eq!(
+        second.filter_by_contract(&ctx.vault.address),
+        [events::Deposit {
+            stream_id,
+            from: depositor.clone(),
+            token: ctx.token_address.clone(),
+            amount: 280,
+        }
+        .to_xdr(&ctx.env, &ctx.vault.address)],
+    );
+
+    assert_eq!(ctx.vault.balance_of_stream(&stream_id), 400);
+    assert_eq!(ctx.vault.total_locked(&ctx.token_address), 400);
+}
+
+#[test]
+fn test_draining_one_stream_leaves_other_as_sole_remaining_balance() {
+    // Pay one stream out in full while a separately funded stream stays
+    // active. The drained stream reads zero, the active stream keeps its full
+    // balance, and the aggregate equals the sole remaining per-stream balance.
+    let ctx = setup();
+    let depositor = Address::generate(&ctx.env);
+    let recipient = Address::generate(&ctx.env);
+    let drained_stream: u64 = 5;
+    let active_stream: u64 = 6;
+    ctx.token_sac.mint(&depositor, &1_000);
+    ctx.vault.deposit(&depositor, &ctx.token_address, &350, &drained_stream);
+    ctx.vault.deposit(&depositor, &ctx.token_address, &450, &active_stream);
+
+    ctx.vault.release(
+        &ctx.stream_contract,
+        &recipient,
+        &ctx.token_address,
+        &350,
+        &drained_stream,
+    );
+
+    let drained = ctx.vault.balance_of_stream(&drained_stream);
+    let active = ctx.vault.balance_of_stream(&active_stream);
+    let aggregate = ctx.vault.total_locked(&ctx.token_address);
+
+    assert_eq!(drained, 0);
+    assert_eq!(active, 450);
+    assert_eq!(aggregate, drained + active);
+    assert_eq!(aggregate, active);
+    assert_eq!(ctx.token.balance(&ctx.vault.address), aggregate);
+    assert_eq!(ctx.token.balance(&recipient), 350);
+}

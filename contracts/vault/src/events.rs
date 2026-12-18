@@ -4,6 +4,9 @@
 //! tuples via the deprecated `Events::publish`.
 use soroban_sdk::{contractevent, Address};
 
+/// Emitted once per successful `deposit`. `amount` is the amount of that
+/// single contribution, not the stream's running balance, so repeated
+/// deposits into the same `stream_id` each carry their own amount.
 #[contractevent(data_format = "vec")]
 pub struct Deposit {
     #[topic]
