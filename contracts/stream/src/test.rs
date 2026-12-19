@@ -2056,3 +2056,242 @@ fn test_withdraw_max_with_positive_amount_publishes_exactly_one_event() {
         .to_xdr(&ctx.env, &ctx.stream.address),
     );
 }
+
+// ---------------------------------------------------------------------
+// #372, #373, #374, #375
+// ---------------------------------------------------------------------
+
+/// #375 — deterministic regression: a stream whose cliff sits near the very
+/// end of its range (a "cliff at end" schedule) is cancelled well before
+/// that cliff is reached. Nothing has ever unlocked for the recipient, so
+/// cancellation must refund the sender in full, leave the vault's per-stream
+/// balance at zero, and permanently block any withdrawal — even long after
+/// the original end_ledger has passed.
+#[test]
+fn test_cancel_before_end_cliff_refunds_sender_and_blocks_withdrawal() {
+    let ctx = setup();
+    let start = 1_000;
+    let end = 2_000;
+    let cliff = end - 10; // cliff parked right at the end of the range
+    let id = ctx.stream.create_stream(
+        &ctx.sender,
+        &ctx.recipient,
+        &ctx.token_address,
+        &AMOUNT,
+        &start,
+        &end,
+        &cliff,
+        &true,
+    );
+
+    // Cancel far before the cliff -- only 20% of the way through the range.
+    set_ledger(&ctx, start + (end - start) / 5);
+    ctx.stream.cancel_stream(&ctx.sender, &id);
+
+    // The recipient never crossed the cliff, so the frozen streamed amount
+    // is zero and the sender is made whole.
+    assert_eq!(ctx.stream.streamed_amount(&id), 0);
+    assert_eq!(ctx.token.balance(&ctx.sender), AMOUNT * 10);
+    assert_eq!(ctx.token.balance(&ctx.recipient), 0);
+    assert_eq!(ctx.vault.balance_of_stream(&id), 0, "nothing left in escrow");
+    assert_eq!(ctx.stream.withdrawable_amount(&id), 0);
+
+    // A withdrawal attempt must be rejected outright.
+    assert_eq!(
+        ctx.stream.try_withdraw(&ctx.recipient, &id, &1),
+        Err(Ok(StreamError::ExceedsWithdrawable)),
+    );
+
+    // Advancing well past both the original cliff and end_ledger changes
+    // nothing: the cancellation froze everything permanently at zero.
+    set_ledger(&ctx, end + 5_000);
+    assert_eq!(ctx.stream.streamed_amount(&id), 0);
+    assert_eq!(ctx.stream.withdrawable_amount(&id), 0);
+    assert_eq!(ctx.token.balance(&ctx.recipient), 0);
+    assert_eq!(ctx.vault.balance_of_stream(&id), 0);
+}
+
+/// #374 — once a cancellation and the recipient's authorized residual
+/// withdrawal are both finalized, nothing about the result may change no
+/// matter how much further ledger time passes. Balances and the persisted
+/// stream record must be stable across arbitrarily many later reads.
+#[test]
+fn test_cancel_and_withdraw_results_are_stable_across_later_reads() {
+    let ctx = setup();
+    let id = create_default_stream(&ctx, true);
+    let midpoint = START + (END - START) / 2;
+    set_ledger(&ctx, midpoint);
+
+    ctx.stream.cancel_stream(&ctx.sender, &id);
+    let frozen = ctx.stream.streamed_amount(&id);
+    assert_eq!(frozen, AMOUNT / 2);
+
+    let withdrawn = ctx.stream.withdraw_max(&ctx.recipient, &id);
+    assert_eq!(withdrawn, frozen);
+
+    // Snapshot every observable value right after finalization.
+    let sender_balance = ctx.token.balance(&ctx.sender);
+    let recipient_balance = ctx.token.balance(&ctx.recipient);
+    let vault_balance = ctx.vault.balance_of_stream(&id);
+    let record = ctx.stream.get_stream(&id);
+
+    // Read again and again, each time advancing the ledger further into
+    // the future. None of the snapshotted values may ever move.
+    for extra in [1u32, 100, 10_000, 1_000_000] {
+        set_ledger(&ctx, midpoint + extra);
+
+        assert_eq!(ctx.token.balance(&ctx.sender), sender_balance);
+        assert_eq!(ctx.token.balance(&ctx.recipient), recipient_balance);
+        assert_eq!(ctx.vault.balance_of_stream(&id), vault_balance);
+        assert_eq!(ctx.stream.streamed_amount(&id), frozen);
+        assert_eq!(ctx.stream.withdrawable_amount(&id), 0);
+
+        let later_record = ctx.stream.get_stream(&id);
+        assert_eq!(later_record.status, record.status);
+        assert_eq!(later_record.withdrawn, record.withdrawn);
+        assert_eq!(later_record.cancelled_at_ledger, record.cancelled_at_ledger);
+        assert_eq!(later_record.total_amount, record.total_amount);
+
+        // A further withdrawal attempt is refused every time, not just once.
+        assert_eq!(
+            ctx.stream.try_withdraw(&ctx.recipient, &id, &1),
+            Err(Ok(StreamError::ExceedsWithdrawable)),
+        );
+    }
+}
+
+/// #373 — a non-divisible deposit, cancelled at a fractional checkpoint
+/// strictly after its cliff has already unlocked. The expected payout and
+/// refund are computed independently here using the same multiply-before-
+/// divide, floor-truncating formula the contract is documented to use
+/// (`total_amount * elapsed / total_duration`), not by calling the contract
+/// and trusting its own answer.
+#[test]
+fn test_post_cliff_cancellation_at_non_divisible_midpoint() {
+    let ctx = setup();
+    let total: i128 = 1_000_003; // deliberately not a multiple of the duration
+    let start: u32 = 100;
+    let end: u32 = 207; // duration = 107, does not divide total evenly
+    let cliff: u32 = 110; // cliff unlocks early in the range
+    let cancel_at: u32 = 163; // 63 ledgers in; 63/107 is not an exact fraction
+
+    let id = ctx.stream.create_stream(
+        &ctx.sender,
+        &ctx.recipient,
+        &ctx.token_address,
+        &total,
+        &start,
+        &end,
+        &cliff,
+        &true,
+    );
+
+    assert!(cancel_at > cliff, "checkpoint must be past the cliff");
+
+    set_ledger(&ctx, cancel_at);
+
+    // Independently computed expectation: floor(total * elapsed / duration).
+    let elapsed = (cancel_at - start) as i128;
+    let duration = (end - start) as i128;
+    let expected_streamed = total * elapsed / duration;
+    let expected_remainder = total - expected_streamed;
+    assert_eq!(expected_streamed + expected_remainder, total);
+
+    // Sanity: this checkpoint is genuinely non-divisible, or the test
+    // wouldn't be exercising truncation at all.
+    assert_ne!(total * elapsed % duration, 0);
+
+    ctx.stream.cancel_stream(&ctx.sender, &id);
+
+    assert_eq!(ctx.stream.streamed_amount(&id), expected_streamed);
+    assert_eq!(
+        ctx.token.balance(&ctx.sender),
+        AMOUNT * 10 - total + expected_remainder,
+        "sender refunded exactly the unstreamed remainder"
+    );
+    assert_eq!(ctx.vault.balance_of_stream(&id), expected_streamed);
+
+    // The recipient (past the cliff) can withdraw exactly the independently
+    // computed streamed amount, and no more.
+    let withdrawn = ctx.stream.withdraw_max(&ctx.recipient, &id);
+    assert_eq!(withdrawn, expected_streamed);
+    assert_eq!(ctx.token.balance(&ctx.recipient), expected_streamed);
+    assert_eq!(ctx.vault.balance_of_stream(&id), 0);
+}
+
+/// #372 — a sender running two independent streams in two different tokens.
+/// Cancelling the stream funded in token A must refund only token A; token
+/// B's balance and its still-active stream must be completely unaffected.
+#[test]
+fn test_cancel_refunds_only_the_cancelled_streams_token() {
+    let ctx = setup();
+
+    // A second, entirely independent SAC token, set up the same way `setup()`
+    // configures the first one.
+    let token_b_admin = Address::generate(&ctx.env);
+    let sac_b = ctx.env.register_stellar_asset_contract_v2(token_b_admin);
+    let token_b_address = sac_b.address();
+    let token_b = token::Client::new(&ctx.env, &token_b_address);
+    token::StellarAssetClient::new(&ctx.env, &token_b_address).mint(&ctx.sender, &(AMOUNT * 10));
+
+    // Stream A: the default token from `setup()`.
+    let id_a = create_default_stream(&ctx, true);
+
+    // Stream B: the same sender/recipient, but funded in token B.
+    let id_b = ctx.stream.create_stream(
+        &ctx.sender,
+        &ctx.recipient,
+        &token_b_address,
+        &AMOUNT,
+        &START,
+        &END,
+        &CLIFF,
+        &true,
+    );
+
+    // Both deposits landed in the vault, each tracked under its own stream id.
+    assert_eq!(ctx.token.balance(&ctx.sender), AMOUNT * 10 - AMOUNT);
+    assert_eq!(token_b.balance(&ctx.sender), AMOUNT * 10 - AMOUNT);
+
+    let midpoint = START + (END - START) / 2;
+    set_ledger(&ctx, midpoint);
+
+    // Cancel only stream A.
+    ctx.stream.cancel_stream(&ctx.sender, &id_a);
+    let frozen_a = ctx.stream.streamed_amount(&id_a); // AMOUNT / 2
+    let refund_a = AMOUNT - frozen_a;
+
+    // Token A: sender was refunded the unstreamed remainder of stream A.
+    assert_eq!(
+        ctx.token.balance(&ctx.sender),
+        AMOUNT * 10 - AMOUNT + refund_a
+    );
+    assert_eq!(ctx.vault.balance_of_stream(&id_a), frozen_a);
+
+    // Token B: completely untouched by cancelling the token-A stream.
+    assert_eq!(
+        token_b.balance(&ctx.sender),
+        AMOUNT * 10 - AMOUNT,
+        "cancelling the token-A stream must not touch token B at all"
+    );
+    assert_eq!(
+        ctx.vault.balance_of_stream(&id_b),
+        AMOUNT,
+        "stream B's escrowed balance is untouched"
+    );
+
+    // Stream B is still live and accruing normally, unaffected by A's
+    // cancellation. (`status` on the raw record only ever reflects
+    // `Cancelled`; the live Pending/Active/Completed state is derived
+    // on demand via `get_status`, mirroring `test_get_status_transitions_through_lifecycle`.)
+    assert_eq!(ctx.stream.get_status(&id_b), StreamStatus::Active);
+    assert_eq!(ctx.stream.streamed_amount(&id_b), AMOUNT / 2);
+    assert_eq!(ctx.stream.withdrawable_amount(&id_b), AMOUNT / 2);
+
+    // And stream B's recipient can still withdraw from it normally.
+    let withdrawn_b = ctx.stream.withdraw_max(&ctx.recipient, &id_b);
+    assert_eq!(withdrawn_b, AMOUNT / 2);
+    assert_eq!(token_b.balance(&ctx.recipient), AMOUNT / 2);
+    // Still nothing paid out in token A beyond what stream A ever owed.
+    assert_eq!(ctx.token.balance(&ctx.recipient), 0);
+}
