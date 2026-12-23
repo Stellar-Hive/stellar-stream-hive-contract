@@ -375,4 +375,51 @@ mod tests {
             assert_eq!(withdrawable_amount(&s, later).unwrap(), claimable_at_cancel);
         }
     }
+
+    #[test]
+    fn accrual_bounds_hold_for_non_divisible_deposits() {
+        let env = Env::default();
+        for (deposit, duration) in [(7_i128, 13_u32), (1_000_000_007_i128, 97_u32)] {
+            let start = 100_u32;
+            let end = start + duration;
+            let s = make_stream(&env, start, end, start, deposit);
+
+            let mut prev = 0_i128;
+            for ledger in start..=end {
+                let accrued = streamed_amount(&s, ledger).unwrap();
+                assert!(accrued >= prev, "accrual decreased at ledger {ledger}");
+                assert!(accrued >= 0 && accrued <= deposit);
+                let elapsed = (ledger - start) as i128;
+                let exact_floor = (deposit * elapsed) / (duration as i128);
+                assert_eq!(accrued, exact_floor);
+                prev = accrued;
+            }
+            assert_eq!(streamed_amount(&s, end).unwrap(), deposit);
+        }
+    }
+
+    #[test]
+    fn shifting_schedule_preserves_checkpoint_amounts() {
+        let env = Env::default();
+        let base = make_stream(&env, 100, 300, 150, 12_345);
+        for shift in [1_u32, 500, 50_000] {
+            let shifted = make_stream(
+                &env,
+                100 + shift,
+                300 + shift,
+                150 + shift,
+                12_345,
+            );
+            for offset in [0_u32, 49, 50, 100, 200, 350] {
+                assert_eq!(
+                    streamed_amount(&base, 100 + offset).unwrap(),
+                    streamed_amount(&shifted, 100 + shift + offset).unwrap(),
+                );
+                assert_eq!(
+                    withdrawable_amount(&base, 100 + offset).unwrap(),
+                    withdrawable_amount(&shifted, 100 + shift + offset).unwrap(),
+                );
+            }
+        }
+    }
 }
