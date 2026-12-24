@@ -323,6 +323,35 @@ mod tests {
     }
 
     #[test]
+    fn sampled_ledgers_match_exact_reference_values() {
+        let env = Env::default();
+        // total=10_000, duration=1_000 ledgers (start=0, end=1_000).
+        // Max intermediate product: 10_000 * 1_000 = 10_000_000 — well within i128.
+        // Formula: streamed = 10_000 * elapsed / 1_000 = elapsed * 10 (exact at every sample).
+        let s = make_stream(&env, 0, 1_000, 0, 10_000);
+        let cases: &[(u32, i128)] = &[
+            (0,     0),
+            (1,    10),
+            (10,  100),
+            (50,  500),
+            (100, 1_000),
+            (250, 2_500),
+            (500, 5_000),
+            (750, 7_500),
+            (999, 9_990),
+            (1_000, 10_000),
+            (1_500, 10_000), // past end: clamped
+        ];
+        for &(now, expected) in cases {
+            assert_eq!(
+                streamed_amount(&s, now).unwrap(),
+                expected,
+                "ledger {now}"
+            );
+        }
+    }
+
+    #[test]
     fn checkpoints_are_independent_of_read_order() {
         let env = Env::default();
         let s = make_stream(&env, 100, 200, 100, 1000);
