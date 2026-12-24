@@ -204,6 +204,22 @@ mod tests {
     }
 
     #[test]
+    fn withdrawable_cliff_and_end_checkpoints() {
+        let env = Env::default();
+        // start=0, end=1_000, cliff=400, total=1_000.
+        // Max intermediate product: 1_000 * 1_000 = 1_000_000 — well within i128.
+        // just before cliff (ledger 399): nothing withdrawable yet.
+        // at cliff (ledger 400):          withdrawable jumps to streamed = 1_000*400/1_000 = 400.
+        // at end (ledger 1_000):          withdrawable = total_amount = 1_000 (capped at deposit).
+        let s = make_stream(&env, 0, 1_000, 400, 1_000);
+        assert_eq!(withdrawable_amount(&s, 399).unwrap(), 0);
+        assert_eq!(withdrawable_amount(&s, 400).unwrap(), 400);
+        assert_eq!(withdrawable_amount(&s, 1_000).unwrap(), 1_000);
+        // past end must not exceed the deposit
+        assert_eq!(withdrawable_amount(&s, 2_000).unwrap(), 1_000);
+    }
+
+    #[test]
     fn withdrawable_subtracts_already_withdrawn() {
         let env = Env::default();
         let mut s = make_stream(&env, 0, 1000, 0, 1_000_000);
