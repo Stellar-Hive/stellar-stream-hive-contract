@@ -15,7 +15,7 @@ repository = "https://github.com/Stellar-Hive/stellar-stream-hive-contract"
 rust-version = "1.91.0"
 
 [workspace.dependencies]
-soroban-sdk = "27.0.6"
+soroban-sdk = "30.1.0"
 
 [profile.release]
 opt-level = "z"
